@@ -470,6 +470,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ],
             ),
+            // Guests have no real devices to list.
+            if (!Env.demo)
             _Section(
               title: 'Signed-in devices',
               children: [
