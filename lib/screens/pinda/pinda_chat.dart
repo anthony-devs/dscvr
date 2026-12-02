@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dscvr/screens/tour/page_tour.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:dscvr/data/voice_service.dart';
@@ -156,6 +158,7 @@ class PindaChatState extends State<PindaChat> {
                                 message: msgs[i],
                                 onRetry: ctl.retry,
                                 compact: widget.compact,
+                                reading: ctl.context.scope == PindaScope.material ? ctl.context.label : null,
                               ),
                             ),
                           ),
@@ -323,10 +326,13 @@ class _Empty extends StatelessWidget {
 }
 
 class _MessageView extends StatelessWidget {
-  const _MessageView({required this.message, required this.onRetry, required this.compact});
+  const _MessageView({required this.message, required this.onRetry, required this.compact, this.reading});
   final ChatMessage message;
   final VoidCallback onRetry;
   final bool compact;
+
+  /// Title of the paper Pinda is reading, shown while the first words load.
+  final String? reading;
 
   @override
   Widget build(BuildContext context) {
@@ -372,7 +378,7 @@ class _MessageView extends StatelessWidget {
         ]),
         const SizedBox(height: 6),
         if (message.text.isEmpty && message.pending)
-          const _Typing()
+          _Typing(reading: reading)
         else
           MarkdownView(message.text, scale: compact ? 0.97 : 1.0),
         if (message.error != null)
@@ -400,24 +406,53 @@ class _MessageView extends StatelessWidget {
 }
 
 class _Typing extends StatefulWidget {
-  const _Typing();
+  const _Typing({this.reading});
+  final String? reading;
 
   @override
   State<_Typing> createState() => _TypingState();
 }
 
+/// Dots plus a line saying what Pinda is doing, so a long first wait (a big PDF
+/// takes a while to read) doesn't look stuck.
 class _TypingState extends State<_Typing> with SingleTickerProviderStateMixin {
   late final _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat();
+  final _clock = Stopwatch()..start();
+  Timer? _tick;
+  int _stage = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      final s = _clock.elapsed.inSeconds;
+      final next = s >= 15 ? 3 : (s >= 7 ? 2 : (s >= 2 ? 1 : 0));
+      if (next != _stage && mounted) setState(() => _stage = next);
+    });
+  }
 
   @override
   void dispose() {
+    _tick?.cancel();
     _anim.dispose();
     super.dispose();
+  }
+
+  String? get _label {
+    final title = widget.reading;
+    final short = title == null ? null : (title.length > 48 ? '${title.substring(0, 47)}…' : title);
+    return switch (_stage) {
+      0 => null,
+      1 => short != null ? 'Reading $short…' : 'Looking through your library…',
+      2 => short != null ? 'Going through the pages…' : 'Pulling the relevant parts together…',
+      _ => 'Long documents take a little longer the first time. Almost there…',
+    };
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final label = _label;
     return SizedBox(
       height: 22,
       child: AnimatedBuilder(
@@ -434,6 +469,13 @@ class _TypingState extends State<_Typing> with SingleTickerProviderStateMixin {
                 shape: BoxShape.circle,
               ),
             ),
+          if (label != null) ...[
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(label,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTheme.sans(fontSize: 13, color: c.inkMuted)),
+            ),
+          ],
         ]),
       ),
     );

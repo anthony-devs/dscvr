@@ -28,6 +28,44 @@ class OrgService {
   Future<void> remove(String uid) => api.post('/orgs/members/$uid/remove');
   Future<void> setRole(String uid, String role) => api.post('/orgs/members/$uid/role', {'role': role});
 
+  Future<Organization> updateSettings(Map<String, dynamic> changes) async => _org(await api.post('/orgs/settings', changes));
+  Future<void> slackTest() => api.post('/orgs/slack/test');
+
+  Future<List<AuditEvent>> audit() async {
+    if (Env.demo) return const [];
+    final body = await api.get('/orgs/audit', query: {'limit': '100'});
+    return [for (final e in (body['events'] as List? ?? const [])) AuditEvent.fromMap((e as Map).cast<String, dynamic>())];
+  }
+
+  Future<List<MemberUsage>> memberUsage() async {
+    if (Env.demo) return const [];
+    final body = await api.get('/orgs/usage');
+    return [for (final m in (body['members'] as List? ?? const [])) MemberUsage.fromMap((m as Map).cast<String, dynamic>())];
+  }
+
+  Future<List<int>> auditCsv() => api.getBytes('/orgs/audit.csv');
+  Future<List<int>> usageCsv() => api.getBytes('/orgs/usage.csv');
+  Future<List<int>> invoicePdf(String month) => api.getBytes('/orgs/invoices/$month/pdf');
+
+  Future<List<ApiKeyInfo>> apiKeys() async {
+    if (Env.demo) return const [];
+    final body = await api.get('/orgs/api-keys');
+    return [for (final k in (body['keys'] as List? ?? const [])) ApiKeyInfo.fromMap((k as Map).cast<String, dynamic>())];
+  }
+
+  /// Returns the new key. This is the only time it can be read.
+  Future<String> createApiKey(String name) async => (await api.post('/orgs/api-keys', {'name': name}))['key'] as String;
+  Future<void> revokeApiKey(String id) => api.post('/orgs/api-keys/$id/revoke');
+
+  /// Emails an invite to each address. Returns how many went out and a note for the rest.
+  Future<({int sent, List<String> skipped})> inviteByEmail(String emails) async {
+    final body = await api.post('/orgs/invite-email', {'emails': emails});
+    return (
+      sent: (body['sent'] as List? ?? const []).length,
+      skipped: [for (final s in (body['skipped'] as List? ?? const [])) '${(s as Map)['email']}: ${s['why']}'],
+    );
+  }
+
   Future<List<UsageBill>> invoices() async {
     if (Env.demo) return [UsageBill.fromMap({..._demoBill, 'month': '2026-10', 'status': 'due'})];
     final body = await api.get('/orgs/invoices');

@@ -16,12 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from firebase_admin import auth as fb_auth, firestore
-from flask import Blueprint, g, jsonify, request
+from google.cloud.firestore_v1.field_path import FieldPath
+from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 import flags
 import orgs
 import plans
+import userdir
 from security import get_firestore_client
 from staff import Staff, StaffError, client_ip, error_json, html_page
 
@@ -155,7 +157,7 @@ def make_admin(staff: Staff) -> Blueprint:
         warnings: list[str] = []
         try:
             stats = {s.id: s.to_dict() or {} for s in db.collection("stats")
-                     .where(firestore.FieldPath.document_id(), ">=", start).get()}
+                     .where(FieldPath.document_id(), ">=", db.collection("stats").document(start)).get()}
         except Exception as e:  # noqa: BLE001
             log.exception("admin overview: stats")
             stats = {}
@@ -238,33 +240,30 @@ def make_admin(staff: Staff) -> Blueprint:
             "createdAt": _iso(d.get("createdAt")), "onboarded": bool(d.get("onboarded")),
         }
 
-    def _users(q: str, edition: str) -> dict:
-        col = _db().collection("users")
-        if q:
-            rows: dict[str, dict] = {}
-            snap = col.document(q).get() if re.fullmatch(r"[A-Za-z0-9]{10,40}", q) else None
-            if snap is not None and snap.exists:
-                rows[snap.id] = snap.to_dict() or {}
-            for field, value in (("email", q), ("email", q.lower())):
-                for s in col.where(field, "==", value).limit(10).get():
-                    rows[s.id] = s.to_dict() or {}
-            for s in col.where("displayName", ">=", q).where("displayName", "<", q + "").limit(20).get():
-                rows[s.id] = s.to_dict() or {}
-            items = list(rows.items())
-        elif edition in EDITIONS:
-            items = [(s.id, s.to_dict() or {}) for s in col.where("edition", "==", edition).limit(60).get()]
-        else:
-            items = [(s.id, s.to_dict() or {}) for s in col.order_by("createdAt", direction=firestore.Query.DESCENDING).limit(60).get()]
-        out = [_user_row(uid, d) for uid, d in items]
-        out.sort(key=lambda r: r["createdAt"] or "", reverse=True)
-        return {"users": out}
+    def _directory() -> list[dict]:
+        return cached(("directory",), lambda: userdir.build(_db()))
+
+    def _filtered() -> list[dict]:
+        a = request.args
+        return userdir.select(_directory(), q=(a.get("q") or "")[:120], edition=a.get("edition") or "", plan=a.get("plan") or "",
+                              segment=a.get("segment") or "", sort=a.get("sort") or "newest")
 
     @bp.get("/admin/api/users")
     @guarded
     def users():
-        q = (request.args.get("q") or "").strip()[:120]
-        edition = request.args.get("edition") or ""
-        return jsonify(cached(("users", q, edition), lambda: _users(q, edition)))
+        rows = _filtered()
+        out = userdir.page(rows, request.args.get("offset", 0, type=int), request.args.get("limit", userdir.PAGE, type=int))
+        out["summary"] = userdir.summary(_directory())
+        out["segments"] = userdir.SEGMENTS
+        return jsonify(out)
+
+    @bp.get("/admin/api/users.csv")
+    @guarded
+    def users_csv():
+        rows = _filtered()
+        audit("users_export", "", {"rows": len(rows), "filters": {k: request.args.get(k, "") for k in ("q", "edition", "plan", "segment")}})
+        return Response(userdir.to_csv(rows), mimetype="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="dscvr-users.csv"', "Cache-Control": "no-store"})
 
     def _user_detail(uid: str) -> dict:
         db = _db()
@@ -302,7 +301,26 @@ def make_admin(staff: Staff) -> Blueprint:
             "plan": {"id": meter["plan"], "status": meter.get("planStatus"), "endsAt": meter.get("planEndsAt"),
                      "paystack": bool((d.get("paystack") or {}).get("subscriptionCode"))},
             "devices": devices,
+            "consent": {"termsAcceptedAt": _iso(d.get("termsAcceptedAt")), "termsVersion": d.get("termsVersion"),
+                        "emailUpdates": bool(d.get("emailUpdates")), "updatesConsentAt": _iso(d.get("updatesConsentAt")),
+                        "welcomeSentAt": _iso(d.get("welcomeSentAt"))},
+            "profile": {"onboarded": bool(d.get("onboarded")), "profession": d.get("profession") or "", "edition": d.get("edition") or "",
+                        "alertsEmail": bool((d.get("alerts") or {}).get("email"))},
+            "monthCostUsd": round(float(usage.get("monthCost") or 0), 3) if usage.get("month") == _now().strftime("%Y-%m") else 0,
+            "note": {"text": d.get("adminNote") or "", "at": _iso(d.get("adminNoteAt")), "by": d.get("adminNoteBy") or ""},
         }
+
+    @bp.post("/admin/api/users/<uid>/note")
+    @guarded
+    def user_note(uid: str):
+        uid = _clean_id(uid)
+        text = str(body().get("note") or "").replace("\x00", "").strip()[:1000]
+        ref = _db().document(f"users/{uid}")
+        if not ref.get().exists:
+            raise StaffError(404, "user_not_found", "No user with that id.")
+        ref.set({"adminNote": text, "adminNoteAt": _now(), "adminNoteBy": g.actor}, merge=True)
+        audit("user_note", uid, {"length": len(text)})
+        return jsonify(ok=True)
 
     @bp.get("/admin/api/users/<uid>")
     @guarded
@@ -656,6 +674,8 @@ def make_admin(staff: Staff) -> Blueprint:
         except mailer.MailError as e:
             raise StaffError(e.status, "mail", str(e)) from None
         audit("email_test" if d.get("test") else "email_send", subject[:150], out)
+        if not out.get("sent") and out.get("failed"):
+            raise StaffError(502, "mail", f"Nothing was sent. The mail server said: {out.get('error') or 'no reason given'}")
         return jsonify(out)
 
     return bp

@@ -82,6 +82,7 @@ import mailer
 import extension
 from admin import make_admin
 from devapi import make_devapi
+import publicapi
 from metrics import metrics
 from staff import Staff
 from config import Config
@@ -153,6 +154,7 @@ def create_app(config: Config | None = None) -> Flask:
     staff = Staff()
     app.register_blueprint(make_admin(staff))
     app.register_blueprint(make_devapi(staff))
+    app.register_blueprint(publicapi.bp)
 
     @app.before_request
     def _start_and_gate():
@@ -386,30 +388,33 @@ def create_app(config: Config | None = None) -> Flask:
         if scope not in SCOPES:
             return jsonify(error="Unknown context"), 400
         uid = g.uid
-        try:
-            if scope == "page":
-                page = ctx.get("page") if isinstance(ctx.get("page"), dict) else {}
-                pdf = page.get("pdfUrl")
-                block = ai._pdf_block(uid, {"pdfUrl": pdf, "title": page.get("title")}) if isinstance(pdf, str) and pdf.startswith("https://") else None
-                context = extension.page_context(page, block)
-            else:
-                context = ai.build_context(uid, scope, sanitize(ctx.get("id") or "", 64) or None, _ids(ctx.get("itemIds")))
-        except Exception:  # noqa: BLE001
-            logger.exception("pinda context failed")
-            return jsonify(error="Could not load your library for Pinda."), 500
-        messages = ai.build_messages(body.get("messages") or [], context)
-        if not messages:
-            return jsonify(error="Ask a question first."), 400
-        style = "concise" if body.get("style") == "concise" else "detailed"
-        voice = bool(body.get("voice"))
-        name = (orgs.user_profile(uid).get("displayName") or "").strip().split(" ")[0][:40]
-        system = ai.system_prompt(style, _edition(uid), voice=voice, profession=_profession(uid),
-                                  user_name=name if name and name.lower() not in ("dscvr", "user") else None)
-        max_tokens = 700 if voice else (1500 if style == "concise" else 4096)
-
-        model = plans.model_for(plans.plan_of(orgs.user_profile(uid)), "chat")
 
         def run():
+            # Build the context inside the stream so the response starts at once:
+            # fetching a large PDF can take longer than the app's connect timeout.
+            try:
+                if scope == "page":
+                    page = ctx.get("page") if isinstance(ctx.get("page"), dict) else {}
+                    pdf = page.get("pdfUrl")
+                    block = ai._pdf_block(uid, {"pdfUrl": pdf, "title": page.get("title")}) if isinstance(pdf, str) and pdf.startswith("https://") else None
+                    context = extension.page_context(page, block)
+                else:
+                    context = ai.build_context(uid, scope, sanitize(ctx.get("id") or "", 64) or None, _ids(ctx.get("itemIds")))
+            except Exception:  # noqa: BLE001
+                logger.exception("pinda context failed")
+                yield ai.sse({"type": "error", "message": "Could not load your library for Pinda."})
+                return
+            messages = ai.build_messages(body.get("messages") or [], context)
+            if not messages:
+                yield ai.sse({"type": "error", "message": "Ask a question first."})
+                return
+            style = "concise" if body.get("style") == "concise" else "detailed"
+            voice = bool(body.get("voice"))
+            name = (orgs.user_profile(uid).get("displayName") or "").strip().split(" ")[0][:40]
+            system = ai.system_prompt(style, _edition(uid), voice=voice, profession=_profession(uid),
+                                      user_name=name if name and name.lower() not in ("dscvr", "user") else None)
+            max_tokens = 700 if voice else (1500 if style == "concise" else 4096)
+            model = plans.model_for(plans.plan_of(orgs.user_profile(uid)), "chat")
             usage: dict[str, int] = {}
             yield from ai.stream_text(system=system, messages=messages, max_tokens=max_tokens, usage=usage, model=model)
             orgs.record_usage(uid, "voice" if voice else "pinda", usage.get("input", 0), usage.get("output", 0), model)
@@ -1034,6 +1039,125 @@ def create_app(config: Config | None = None) -> Flask:
         if not result.get("success"):
             return jsonify(error=result.get("error", "Payment failed.")), 402
         return jsonify(invoice=orgs.pay_invoice(g.uid, sanitize(month, 7), result))
+
+    # ── Enterprise: admin controls, audit, usage, keys, export ───────
+
+    def _attach(body: bytes | str, mime: str, filename: str):
+        from flask import Response
+        return Response(body, mimetype=mime, headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                                                      "Cache-Control": "no-store"})
+
+    @app.route("/orgs/settings", methods=["POST"])
+    @require_auth
+    def org_settings_update():
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        return jsonify(org=enterprise.update_settings(g.uid, request.get_json(silent=True) or {}))
+
+    @app.route("/orgs/slack/test", methods=["POST"])
+    @require_auth
+    def org_slack_test():
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        return jsonify(ok=enterprise.slack_test(g.uid))
+
+    @app.route("/orgs/audit")
+    @require_auth
+    def org_audit():
+        import enterprise
+        try:
+            n = int(request.args.get("limit", 100))
+        except ValueError:
+            n = 100
+        return jsonify(events=enterprise.audit_log(g.uid, n, sanitize(request.args.get("action", ""), 40)))
+
+    @app.route("/orgs/audit.csv")
+    @require_auth
+    def org_audit_csv():
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        return _attach(enterprise.audit_csv(g.uid), "text/csv", "dscvr-audit-log.csv")
+
+    @app.route("/orgs/usage")
+    @require_auth
+    def org_usage():
+        import enterprise
+        return jsonify(enterprise.usage_report(g.uid, sanitize(request.args.get("month", ""), 7)))
+
+    @app.route("/orgs/usage.csv")
+    @require_auth
+    def org_usage_csv():
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        month = sanitize(request.args.get("month", ""), 7)
+        return _attach(enterprise.usage_csv(g.uid, month), "text/csv", f"dscvr-usage-{month or orgs._month()}.csv")
+
+    @app.route("/orgs/invoices/<month>/pdf")
+    @require_auth
+    def invoice_pdf(month: str):
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        data, number = enterprise.invoice_pdf(g.uid, sanitize(month, 7))
+        return _attach(data, "application/pdf", f"{number}.pdf")
+
+    @app.route("/orgs/api-keys", methods=["GET", "POST"])
+    @require_auth
+    def org_api_keys():
+        import enterprise
+        if request.method == "GET":
+            return jsonify(keys=enterprise.list_api_keys(g.uid))
+        if (r := limited("org_admin")):
+            return r
+        body = request.get_json(silent=True) or {}
+        return jsonify(enterprise.create_api_key(g.uid, sanitize(body.get("name", ""), 60)))
+
+    @app.route("/orgs/api-keys/<key_id>/revoke", methods=["POST"])
+    @require_auth
+    def org_api_key_revoke(key_id: str):
+        if (r := limited("org_admin")):
+            return r
+        import enterprise
+        enterprise.revoke_api_key(g.uid, sanitize(key_id, 32))
+        return jsonify(ok=True)
+
+    @app.route("/orgs/invite-email", methods=["POST"])
+    @require_auth
+    def org_invite_email():
+        if (r := limited("org_invite")):
+            return r
+        import enterprise
+        body = request.get_json(silent=True) or {}
+        return jsonify(enterprise.invite_by_email(g.uid, body.get("emails", [])))
+
+    @app.route("/orgs/digest/run", methods=["POST"])
+    def org_digest_run():
+        """Called once a week by a scheduler with the CRON_SECRET header."""
+        import hmac as _hmac
+        secret = os.getenv("CRON_SECRET", "")
+        if not secret or not _hmac.compare_digest(secret, request.headers.get("X-Cron-Secret", "")):
+            return jsonify(error="Not allowed."), 403
+        import enterprise
+        return jsonify(enterprise.run_weekly_digests())
+
+    @app.route("/me/export")
+    @require_auth
+    def me_export():
+        """Everything we hold about the signed-in person, as one JSON file."""
+        if (r := limited("export")):
+            return r
+        import enterprise
+        from firebase_admin import storage
+        try:
+            bucket = storage.bucket()
+        except Exception:  # noqa: BLE001
+            bucket = None
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return _attach(enterprise.export_json(g.uid, bucket), "application/json", f"dscvr-data-{stamp}.json")
 
     # ── Errors ───────────────────────────────────────────────────────
 

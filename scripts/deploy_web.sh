@@ -21,6 +21,8 @@ echo "✓ server OK: $SERVER_URL"
 # 3. Build. --no-web-resources-cdn ships CanvasKit with the app instead of fetching it from
 #    www.gstatic.com. Without it the app sits on the loading screen on any network that
 #    blocks or throttles Google's CDN (some Wi-Fi, schools, offices).
+# Old main.<hash>.dart.js bundles pile up in build/web and get uploaded on every deploy.
+rm -f build/web/main.*.dart.js build/web/main.*.dart.js.map
 flutter build web --release --no-web-resources-cdn --dart-define=DSCVR_SERVER_URL="$SERVER_URL"
 [ -f build/web/canvaskit/canvaskit.wasm ] || { echo "✗ canvaskit missing from build/web"; exit 1; }
 grep -q '"useLocalCanvasKit":true' build/web/flutter_bootstrap.js || { echo "✗ build still loads CanvasKit from the CDN"; exit 1; }

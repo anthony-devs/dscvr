@@ -2,6 +2,7 @@ import 'package:dscvr/config/env.dart';
 import 'package:dscvr/data/firestore_library_repository.dart';
 import 'package:dscvr/models/edition.dart';
 import 'package:dscvr/models/profession.dart';
+import 'package:dscvr/screens/auth_widgets.dart';
 import 'package:dscvr/state/services.dart';
 import 'package:dscvr/theme/app_theme.dart';
 import 'package:dscvr/theme/tokens.dart';
@@ -70,66 +71,133 @@ class _OnboardingPageState extends State<OnboardingPage> {
     }
   }
 
+  /// Which of the side panel's set-up steps this screen belongs to
+  /// (step 0, creating the account, is already done).
+  int get _panelStep => const [1, 2, 2, 3, 3][_step];
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final wide = authIsWide(context);
     final canNext = switch (_step) {
       1 => _name.text.trim().isNotEmpty,
       2 => _profession != null,
       3 => _interests.isNotEmpty,
       _ => true,
     };
+    final last = _step == _steps - 1;
+    final cta = AppButton.primary(
+      size: BtnSize.lg,
+      expand: !wide,
+      loading: _saving,
+      onPressed: !canNext || _saving ? null : () => last ? _finish() : setState(() => _step++),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Text(!last
+            ? 'Continue'
+            : _edition == Edition.enterprise
+                ? 'Set up my team'
+                : 'Open my library'),
+        const SizedBox(width: 10),
+        const Icon(Ic.arrowRight, size: 17),
+      ]),
+    );
+
+    final progress = Row(children: [
+      for (var i = 0; i < _steps; i++)
+        Expanded(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            margin: EdgeInsets.only(right: i == _steps - 1 ? 0 : 6),
+            height: 4,
+            decoration: BoxDecoration(color: i <= _step ? c.ink : c.line, borderRadius: BorderRadius.circular(2)),
+          ),
+        ),
+    ]);
+
+    final topBar = SizedBox(
+      height: 44,
+      child: Row(children: [
+        if (_step > 0)
+          AppIconButton(tooltip: 'Back', onPressed: () => setState(() => _step--), icon: const Icon(Ic.back, size: 20))
+        else if (!wide)
+          const DscvrMark(size: 26),
+        if (_step > 0 || !wide) const SizedBox(width: 14),
+        Expanded(child: progress),
+        const SizedBox(width: 14),
+        Text('${_step + 1} of $_steps', style: AppTheme.sans(fontSize: 12.5, color: c.inkFaint)),
+      ]),
+    );
+
+    final content = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0.03, 0), end: Offset.zero).animate(anim),
+          child: child,
+        ),
+      ),
+      child: KeyedSubtree(key: ValueKey(_step), child: _body(c)),
+    );
+
+    if (wide) {
+      return Scaffold(
+        backgroundColor: c.background,
+        body: SafeArea(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(
+              flex: 11,
+              child: AuthPanel(
+                step: _panelStep,
+                title: 'Set up your library',
+                body: 'A few quick questions so Pinda knows your field. You can change any of this later in Settings.',
+              ),
+            ),
+            Expanded(
+              flex: 9,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(32, 28, 32, 28),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      topBar,
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(vertical: 32),
+                          child: content,
+                        ),
+                      ),
+                      Align(alignment: Alignment.centerRight, child: cta),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      );
+    }
+
+    // Phones: progress at the top, a full-width button pinned to the bottom.
     return Scaffold(
       backgroundColor: c.background,
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(28),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: _step == 0 ? 1100 : 520),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Row(children: [
-                  const DscvrMark(size: 30),
-                  const Spacer(),
-                  for (var i = 0; i < _steps; i++)
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      margin: const EdgeInsets.only(left: 6),
-                      width: i == _step ? 22 : 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: i <= _step ? c.ink : c.line,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                ]),
-                const SizedBox(height: 40),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  child: KeyedSubtree(key: ValueKey(_step), child: _body(c)),
-                ),
-                const SizedBox(height: 36),
-                Row(children: [
-                  if (_step > 0)
-                    AppButton.ghost(onPressed: () => setState(() => _step--), child: const Text('Back')),
-                  const Spacer(),
-                  AppButton.primary(
-                    onPressed: !canNext || _saving
-                        ? null
-                        : () => _step < _steps - 1 ? setState(() => _step++) : _finish(),
-                    child: _saving
-                        ? SizedBox(width: 16, height: 16, child: Spinner(size: 16, color: c.inverseInk))
-                        : Text(_step < _steps - 1
-                            ? 'Continue'
-                            : _edition == Edition.enterprise
-                                ? 'Set up my team'
-                                : 'Open my library'),
-                  ),
-                ]),
-              ]),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(padding: const EdgeInsets.fromLTRB(16, 8, 20, 0), child: topBar),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(22, 24, 22, 24),
+              child: content,
             ),
           ),
-        ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 16),
+            decoration: BoxDecoration(color: c.background, border: Border(top: BorderSide(color: c.line))),
+            child: cta,
+          ),
+        ]),
       ),
     );
   }

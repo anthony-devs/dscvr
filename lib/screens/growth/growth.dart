@@ -154,20 +154,30 @@ class _VerifyEmailBannerState extends State<VerifyEmailBanner> {
         bottom: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 10,
-            runSpacing: 6,
-            children: [
-              Icon(Ic.info, size: 16, color: c.inkMuted),
-              Text(
-                _sent ? 'We sent a new link to $email.' : 'Verify your email: we sent a link to $email.',
-                style: AppTheme.sans(fontSize: 13, color: c.ink),
+          // Icon stays beside the text and the buttons wrap under it, so the banner
+          // stays two short lines on a phone instead of four loose ones.
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(padding: const EdgeInsets.only(top: 6), child: Icon(Ic.info, size: 16, color: c.inkMuted)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      _sent ? 'We sent a new link to $email.' : 'Verify your email: we sent a link to $email.',
+                      style: AppTheme.sans(fontSize: 13, color: c.ink),
+                    ),
+                  ),
+                  AppButton.ghost(size: BtnSize.sm, onPressed: _busy ? null : _resend, child: const Text('Resend')),
+                  AppButton.secondary(size: BtnSize.sm, onPressed: _busy ? null : _check, child: const Text("I've verified")),
+                ],
               ),
-              AppButton.ghost(size: BtnSize.sm, onPressed: _busy ? null : _resend, child: const Text('Resend')),
-              AppButton.secondary(size: BtnSize.sm, onPressed: _busy ? null : _check, child: const Text("I've verified")),
-            ],
-          ),
+            ),
+          ]),
         ),
       ),
     );

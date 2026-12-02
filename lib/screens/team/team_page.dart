@@ -4,11 +4,13 @@ import 'package:dscvr/data/api.dart';
 import 'package:dscvr/models/workspace.dart';
 import 'package:dscvr/screens/library/dialogs.dart';
 import 'package:dscvr/screens/library/shelf_page.dart';
+import 'package:dscvr/screens/team/team_admin.dart';
 import 'package:dscvr/state/services.dart';
 import 'package:dscvr/theme/app_theme.dart';
 import 'package:dscvr/theme/tokens.dart';
 import 'package:dscvr/ui/ui.dart';
 import 'package:dscvr/widgets/common.dart';
+import 'package:dscvr/widgets/download/download.dart';
 import 'package:dscvr/widgets/icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -262,7 +264,12 @@ class _Dashboard extends StatelessWidget {
             Icon(Ic.info, size: 18, color: c.inkMuted),
             const SizedBox(width: 12),
             Expanded(
-              child: Text("You're a member. Your usage is billed to ${org.name}, so there are no daily Pinda limits for you.",
+              child: Text(
+                  org.isViewer
+                      ? "You're a viewer in ${org.name}. You can read what the team shares, but Pinda is off for your role. Ask an admin if you need it."
+                      : !org.pindaEnabled
+                          ? "You're a member of ${org.name}. Your admins have turned Pinda off for the team, so the library and Discover are what's available."
+                          : "You're a member. Your usage is billed to ${org.name}, so there are no daily Pinda limits for you.",
                   style: AppTheme.sans(fontSize: 14, color: c.ink, height: 1.5)),
             ),
           ]),
@@ -307,20 +314,22 @@ class _Dashboard extends StatelessWidget {
                   Text(m.email, style: context.text.labelSmall),
                 ]),
               ),
-              Text(m.isAdmin ? 'Admin' : 'Member', style: context.text.labelSmall),
-              if (m.uid != me)
+              Text(m.uid == org.ownerUid ? 'Owner' : m.roleLabel, style: context.text.labelSmall),
+              if (m.uid != me && m.uid != org.ownerUid)
                 MenuButton<String>(
                   tooltip: 'Manage',
                   onSelected: (v) async {
-                    if (v == 'role') {
-                      await _act(context, () => orgs.setRole(m.uid, m.isAdmin ? 'member' : 'admin'), 'Role updated');
+                    if (v.startsWith('role:')) {
+                      await _act(context, () => orgs.setRole(m.uid, v.substring(5)), 'Role updated');
                     } else if (v == 'remove') {
                       final ok = await confirm(context, title: 'Remove ${m.name}?', message: 'They lose access to ${org.name}. Their own library stays with them.', action: 'Remove');
                       if (ok && context.mounted) await _act(context, () => orgs.remove(m.uid), '${m.name} removed');
                     }
                   },
                   entries: () => [
-                    MenuEntry(value: 'role', label: m.isAdmin ? 'Make member' : 'Make admin', icon: Ic.user),
+                    if (m.role != 'admin') const MenuEntry(value: 'role:admin', label: 'Make admin', icon: Ic.user),
+                    if (m.role != 'member') const MenuEntry(value: 'role:member', label: 'Make member', icon: Ic.user),
+                    if (m.role != 'viewer') const MenuEntry(value: 'role:viewer', label: 'Make viewer (read only)', icon: Ic.eye),
                     const MenuEntry(value: 'remove', label: 'Remove from organisation', icon: Ic.trash, destructive: true),
                   ],
                   child: const IgnorePointer(child: AppIconButton(tooltip: 'Manage', onPressed: null, icon: Icon(Ic.more, size: 18))),
@@ -328,7 +337,18 @@ class _Dashboard extends StatelessWidget {
             ]),
           ),
         const SizedBox(height: 28),
+        const InviteByEmail(),
+        const SizedBox(height: 28),
+        const MemberUsageTable(),
+        const SizedBox(height: 28),
         const _Invoices(),
+        const SizedBox(height: 28),
+        const AuditLogView(),
+        const SizedBox(height: 28),
+        OrgControls(org: org, onChanged: onChanged),
+        const SizedBox(height: 28),
+        const ApiKeysSection(),
+        const SizedBox(height: 40),
       ],
     ]);
   }
@@ -468,6 +488,24 @@ class _InvoicesState extends State<_Invoices> {
                   SizedBox(width: 84, child: Text(_usd.format(b.totalUsd), textAlign: TextAlign.right, style: AppTheme.sans(fontSize: 14, fontWeight: FontWeight.w600, color: c.ink))),
                   const SizedBox(width: 12),
                   _StatusChip(status: b.status ?? 'open'),
+                  if (b.month != null)
+                    AppIconButton(
+                      tooltip: 'Download invoice (PDF)',
+                      onPressed: () async {
+                        try {
+                          final bytes = await context.services.orgs.invoicePdf(b.month!);
+                          if (!context.mounted) return;
+                          if (canDownload) {
+                            downloadBytes('DSCVR-invoice-${b.month}.pdf', bytes);
+                          } else {
+                            toast(context, 'Downloads work in the web app.');
+                          }
+                        } on ApiException catch (e) {
+                          if (context.mounted) toast(context, e.message, kind: ToastKind.error);
+                        }
+                      },
+                      icon: const Icon(Ic.download, size: 17),
+                    ),
                 ]),
               ),
         ]);

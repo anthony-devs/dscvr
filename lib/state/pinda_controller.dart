@@ -52,6 +52,22 @@ class PindaController extends ChangeNotifier {
     _notify();
   }
 
+  /// Picks up the most recent saved conversation about the same thing (the same
+  /// paper, say), so reopening it on another device shows the chat again.
+  Future<void> resumeLatest() async {
+    if (_conversationId != null || _messages.isNotEmpty) return;
+    final ctx = _context;
+    try {
+      final all = await repo.watchConversations().first;
+      final match = all.where((c) => c.context.scope == ctx.scope && c.context.id == ctx.id && ctx.id != null);
+      if (match.isEmpty || _disposed || _conversationId != null || _messages.isNotEmpty || ctx != _context) return;
+      _conversationId = match.first.id;
+      await _load(match.first.id);
+    } catch (_) {
+      // Start fresh if the history can't be read.
+    }
+  }
+
   /// Switch what Pinda reads. Starts a fresh conversation.
   void setContext(PindaContext ctx) {
     if (ctx == _context) return;

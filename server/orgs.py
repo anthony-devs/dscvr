@@ -11,9 +11,12 @@ All prices are environment-configurable.
 
 Firestore layout
 ----------------
-  orgs/{orgId}                         name, ownerUid, inviteCode, createdAt
-  orgs/{orgId}/members/{uid}           name, email, role (admin|member), joinedAt
-  orgs/{orgId}/usage/{YYYY-MM-DD}      seats{uid:true}, inputTokens, outputTokens, requests, byFeature{}
+  orgs/{orgId}                         name, ownerUid, inviteCode, createdAt, settings{}
+  orgs/{orgId}/members/{uid}           name, email, role (admin|member|viewer), joinedAt
+  orgs/{orgId}/usage/{YYYY-MM-DD}      seats{uid:true}, inputTokens, outputTokens, requests, byFeature{},
+                                       byUser{uid:{requests, inputTokens, outputTokens}}
+  orgs/{orgId}/audit/{autoId}          see audit.py
+  api_keys/{sha256}                    orgId, name, prefix, createdBy, createdAt, lastUsedAt, revokedAt
   orgs/{orgId}/invoices/{YYYY-MM}      status, amountUsd, paidAt, payment{}
   users/{uid}                          orgId, orgRole, edition
   users/{uid}/meta/usage               day, count (free daily allowance)
@@ -32,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from firebase_admin import firestore
+from google.cloud.firestore_v1.field_path import FieldPath
 
 from security import get_firestore_client
 
@@ -55,6 +59,11 @@ class OrgError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+ROLES = ("admin", "member", "viewer")
+ROLE_LABELS = {"admin": "Admin", "member": "Member", "viewer": "Viewer"}
+DEFAULT_SETTINGS: dict[str, Any] = {"aiEnabled": True, "domainAllowlist": [], "retentionDays": 0}
 
 
 def _now() -> datetime:
@@ -92,6 +101,27 @@ def _forget(uid: str) -> None:
     _user_cache.pop(uid, None)
 
 
+_settings_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def org_settings(org_id: str, fresh: bool = False) -> dict[str, Any]:
+    """The organisation's admin controls, with defaults filled in. Never raises."""
+    hit = _settings_cache.get(org_id)
+    if hit and not fresh and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    try:
+        stored = (_db().document(f"orgs/{org_id}").get().to_dict() or {}).get("settings") or {}
+    except Exception:  # noqa: BLE001
+        stored = {}
+    out = {**DEFAULT_SETTINGS, **{k: v for k, v in stored.items() if k in (*DEFAULT_SETTINGS, "slackWebhook", "billing", "weeklyDigest")}}
+    _settings_cache[org_id] = (time.monotonic(), out)
+    return out
+
+
+def forget_settings(org_id: str) -> None:
+    _settings_cache.pop(org_id, None)
+
+
 # ── Free allowance + metering ────────────────────────────────────────
 
 def check_allowance(uid: str) -> dict[str, Any] | None:
@@ -101,6 +131,13 @@ def check_allowance(uid: str) -> dict[str, Any] | None:
     import flags
     import plans
     profile = user_profile(uid)
+    org_id = profile.get("orgId")
+    if org_id:
+        if profile.get("orgRole") == "viewer":
+            return {"error": "Your role in this organisation is Viewer, which can read but not use Pinda. Ask an admin to change it.",
+                    "code": "org_viewer"}
+        if not org_settings(org_id).get("aiEnabled", True):
+            return {"error": "Your organisation's admins have turned Pinda off.", "code": "org_ai_off"}
     plan = plans.plan_of(profile)
     caps = plans.budgets(plan, flags.free_daily_usd())
     if caps is None:
@@ -169,6 +206,8 @@ def record_usage(uid: str, feature: str, input_tokens: int = 0, output_tokens: i
                 "outputTokens": firestore.Increment(int(output_tokens)),
                 "requests": firestore.Increment(1),
                 "byFeature": {feature: firestore.Increment(1)},
+                "byUser": {uid: {"requests": firestore.Increment(1), "inputTokens": firestore.Increment(int(input_tokens)),
+                                 "outputTokens": firestore.Increment(int(output_tokens))}},
                 "updatedAt": _now(),
             }, merge=True)
         cost = plans.cost_usd(model or plans.FAST_MODEL, int(input_tokens), int(output_tokens))
@@ -244,9 +283,9 @@ def bill_for(usage_days: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def month_usage(org_id: str, month: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    docs = (_db().collection(f"orgs/{org_id}/usage")
-            .where(firestore.FieldPath.document_id(), ">=", f"{month}-01")
-            .where(firestore.FieldPath.document_id(), "<=", f"{month}-31").get())
+    col = _db().collection(f"orgs/{org_id}/usage")
+    docs = (col.where(FieldPath.document_id(), ">=", col.document(f"{month}-01"))
+            .where(FieldPath.document_id(), "<=", col.document(f"{month}-31")).get())
     days = [{"day": d.id, **(d.to_dict() or {})} for d in docs]
     daily = [{"day": d["day"], "activeMembers": sum(1 for v in (d.get("seats") or {}).values() if v),
               "inputTokens": int(d.get("inputTokens") or 0), "outputTokens": int(d.get("outputTokens") or 0),
@@ -279,6 +318,8 @@ def create_org(uid: str, name: str, email: str, display_name: str) -> dict[str, 
     batch.set(db.document(f"users/{uid}"), {"orgId": ref.id, "orgRole": "admin", "edition": "enterprise"}, merge=True)
     batch.commit()
     _forget(uid)
+    import audit
+    audit.record(ref.id, uid, "org.created", name, actor_name=display_name)
     return get_org(uid)
 
 
@@ -298,21 +339,30 @@ def get_org(uid: str) -> dict[str, Any]:
     org = db.document(f"orgs/{org_id}").get().to_dict() or {}
     is_admin = profile.get("orgRole") == "admin"
     out: dict[str, Any] = {"id": org_id, "name": org.get("name", ""), "role": profile.get("orgRole", "member"),
-                           "pricing": PRICING["enterprise"]}
+                           "isOwner": org.get("ownerUid") == uid, "pricing": PRICING["enterprise"],
+                           "pindaEnabled": org_settings(org_id).get("aiEnabled", True)}
     if is_admin:
         members = [{"uid": m.id, **{k: v for k, v in (m.to_dict() or {}).items() if k != "joinedAt"},
                     "joinedAt": (m.to_dict() or {}).get("joinedAt").isoformat() if (m.to_dict() or {}).get("joinedAt") else None}
                    for m in db.collection(f"orgs/{org_id}/members").get()]
         days, daily = month_usage(org_id, _month())
+        st = org_settings(org_id)
+        hook = st.get("slackWebhook") or ""
         out.update({"inviteCode": org.get("inviteCode"), "members": members, "month": _month(),
-                    "estimate": bill_for(days), "daily": daily})
+                    "estimate": bill_for(days), "daily": daily, "ownerUid": org.get("ownerUid"),
+                    "settings": {"aiEnabled": st.get("aiEnabled", True), "domainAllowlist": st.get("domainAllowlist") or [],
+                                 "retentionDays": st.get("retentionDays") or 0, "slackConnected": bool(hook),
+                                 "weeklyDigest": bool(st.get("weeklyDigest")),
+                                 "billing": st.get("billing") or {}}})
     return out
 
 
 def rotate_invite(uid: str) -> str:
-    org_id, _ = _require_org(uid, admin=True)
+    org_id, profile = _require_org(uid, admin=True)
     code = _code()
     _db().document(f"orgs/{org_id}").update({"inviteCode": code})
+    import audit
+    audit.record(org_id, uid, "invite.rotated", actor_name=profile.get("displayName", ""))
     return code
 
 
@@ -327,19 +377,45 @@ def join_org(uid: str, code: str, email: str, display_name: str) -> dict[str, An
     if not matches:
         raise OrgError("No organisation uses that invite code.", 404)
     org_ref = matches[0].reference
+    allowed = [d.lower() for d in (org_settings(org_ref.id, fresh=True).get("domainAllowlist") or [])]
+    if allowed:
+        domain = (email or "").rsplit("@", 1)[-1].lower()
+        if domain not in allowed:
+            raise OrgError("This organisation only accepts people with a " + " or ".join("@" + d for d in allowed) + " email address.", 403)
     batch = db.batch()
     batch.set(org_ref.collection("members").document(uid), _member_doc(display_name, email, "member"))
     batch.set(db.document(f"users/{uid}"), {"orgId": org_ref.id, "orgRole": "member", "edition": "enterprise"}, merge=True)
     batch.commit()
     _forget(uid)
+    import audit
+    audit.record(org_ref.id, uid, "member.joined", email, actor_name=display_name)
+    _notify(org_ref.id, f"{display_name or email} joined {matches[0].to_dict().get('name', 'the organisation')} on DSCVR.")
     return get_org(uid)
 
 
+def _notify(org_id: str, text: str) -> None:
+    """Posts to the organisation's Slack, if an admin connected one. Never raises."""
+    try:
+        import enterprise
+        enterprise.slack(org_id, text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _owner(org_id: str) -> str:
+    return (_db().document(f"orgs/{org_id}").get().to_dict() or {}).get("ownerUid", "")
+
+
 def remove_member(uid: str, member_uid: str) -> None:
-    org_id, _ = _require_org(uid, admin=True)
+    org_id, profile = _require_org(uid, admin=True)
     if member_uid == uid:
         raise OrgError("Use Leave to remove yourself.")
+    if member_uid == _owner(org_id):
+        raise OrgError("The person who created the organisation can't be removed.", 403)
+    who = (_db().document(f"orgs/{org_id}/members/{member_uid}").get().to_dict() or {})
     _detach(org_id, member_uid)
+    import audit
+    audit.record(org_id, uid, "member.removed", who.get("email") or member_uid, actor_name=profile.get("displayName", ""))
 
 
 def leave_org(uid: str) -> None:
@@ -349,18 +425,26 @@ def leave_org(uid: str) -> None:
         if len(admins) <= 1:
             raise OrgError("Make someone else an admin before you leave.")
     _detach(org_id, uid)
+    import audit
+    audit.record(org_id, uid, "member.left", profile.get("email", ""), actor_name=profile.get("displayName", ""))
 
 
 def set_role(uid: str, member_uid: str, role: str) -> None:
-    org_id, _ = _require_org(uid, admin=True)
-    if role not in ("admin", "member"):
+    org_id, profile = _require_org(uid, admin=True)
+    if role not in ROLES:
         raise OrgError("Unknown role.")
+    if member_uid == _owner(org_id) and role != "admin":
+        raise OrgError("The person who created the organisation stays an admin.", 403)
     db = _db()
+    who = (db.document(f"orgs/{org_id}/members/{member_uid}").get().to_dict() or {})
     batch = db.batch()
     batch.update(db.document(f"orgs/{org_id}/members/{member_uid}"), {"role": role})
     batch.set(db.document(f"users/{member_uid}"), {"orgRole": role}, merge=True)
     batch.commit()
     _forget(member_uid)
+    import audit
+    audit.record(org_id, uid, "member.role", who.get("email") or member_uid, {"role": role, "was": who.get("role", "member")},
+                 actor_name=profile.get("displayName", ""))
 
 
 def _detach(org_id: str, member_uid: str) -> None:
@@ -388,7 +472,7 @@ def invoices(uid: str) -> list[dict[str, Any]]:
 
 
 def pay_invoice(uid: str, month: str, payment: dict[str, Any]) -> dict[str, Any]:
-    org_id, _ = _require_org(uid, admin=True)
+    org_id, profile = _require_org(uid, admin=True)
     if not re.fullmatch(r"\d{4}-\d{2}", month) or month >= _month():
         raise OrgError("Only completed months can be paid.")
     days, _ = month_usage(org_id, month)
@@ -397,6 +481,8 @@ def pay_invoice(uid: str, month: str, payment: dict[str, Any]) -> dict[str, Any]
         "status": "paid", "amountUsd": bill["totalUsd"], "paidAt": _now(), "paidBy": uid,
         "payment": {k: payment.get(k) for k in ("transaction_id", "card_network", "card_details")},
     }, merge=True)
+    import audit
+    audit.record(org_id, uid, "invoice.paid", month, {"usd": bill["totalUsd"]}, actor_name=profile.get("displayName", ""))
     return {"month": month, **bill, "status": "paid"}
 
 

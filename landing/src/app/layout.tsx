@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { DESCRIPTION, SITE_URL } from "@/lib/site";
+import { LaunchBanner } from "@/components/launch-banner";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -43,7 +44,10 @@ export const viewport: Viewport = { themeColor: "#FAFAFA" };
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body className="font-sans antialiased">{children}</body>
+      <body className="font-sans antialiased">
+        <LaunchBanner />
+        {children}
+      </body>
     </html>
   );
 }

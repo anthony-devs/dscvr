@@ -242,6 +242,7 @@ def deliver(messages: list[dict[str, Any]]) -> dict[str, int]:
 def _deliver_smtp(messages: list[dict[str, Any]]) -> dict[str, int]:
     host, port = os.getenv("SMTP_HOST", "smtp.zoho.com"), int(os.getenv("SMTP_PORT", "465"))
     sent = failed = 0
+    last_err = ""
     conn: smtplib.SMTP | None = None
 
     def connect() -> smtplib.SMTP:
@@ -259,6 +260,7 @@ def _deliver_smtp(messages: list[dict[str, Any]]) -> dict[str, int]:
                 raise MailError("The mail server refused the login. Check SMTP_USER and the app password.", 502) from None
             except (smtplib.SMTPException, OSError) as e:
                 log.warning("email to %s failed: %s", m.get("to"), e)
+                last_err = f"{type(e).__name__}: {e}"[:200]
                 failed += 1
                 try:
                     conn and conn.close()
@@ -270,7 +272,7 @@ def _deliver_smtp(messages: list[dict[str, Any]]) -> dict[str, int]:
             conn and conn.quit()
         except Exception:  # noqa: BLE001
             pass
-    return {"sent": sent, "failed": failed}
+    return {"sent": sent, "failed": failed, **({"error": last_err} if last_err else {})}
 
 
 def _deliver_resend(messages: list[dict[str, Any]]) -> dict[str, int]:
@@ -387,3 +389,42 @@ def send_digest(uid: str, email: str, name: str | None, items: list[dict[str, An
              f'{button("Open your alerts", app + "/alerts")}')
     deliver([{"to": email, "subject": f"New in your subjects ({n})", "html": layout(inner, preheader=f"{n} new in your subjects.", footer=_marketing_footer(uid, "alerts")),
               "headers": _one_click(uid, "alerts")}])
+
+
+# ── Team emails ──────────────────────────────────────────────────────
+
+def send_invite(email: str, org_name: str, inviter: str, code: str) -> None:
+    """Invites someone to an organisation. A service email: the person was named by a team admin."""
+    app = _app_url()
+    who = html.escape(inviter or "A teammate")
+    org = html.escape(org_name or "a team")
+    inner = (f'<p style="margin:0 0 14px">Hi,</p>'
+             f'<p style="margin:0 0 6px">{who} invited you to join <strong>{org}</strong> on DSCVR, '
+             'a research library where your team finds papers and textbooks and asks Pinda about what you saved.</p>'
+             f'{button("Join " + (org_name or "the team"), app + "/signup")}'
+             '<p style="margin:0 0 6px">After you sign in, open <strong>Team</strong> in the menu and enter this invite code:</p>'
+             f'<p style="margin:0 0 16px;font-size:24px;letter-spacing:.18em;font-weight:700;font-family:ui-monospace,Menlo,monospace">{html.escape(code)}</p>'
+             '<p style="margin:0;color:#555;font-size:13px">Don\'t know this person, or not expecting this? Ignore the email and nothing happens.</p>')
+    deliver([{"to": email, "subject": f"{inviter or 'A teammate'} invited you to {org_name or 'a team'} on DSCVR",
+              "html": layout(inner, preheader=f"Join {org_name or 'the team'} with code {code}.",
+                             footer=f"{html.escape(email)} was invited by a DSCVR team admin. This is a one-off email, not a subscription.")}])
+
+
+def send_team_digest(email: str, name: str | None, org_name: str, w: dict[str, Any]) -> None:
+    """The Monday team summary, to admins who turned it on in Team settings."""
+    app = _app_url()
+    rows = [("Active members", str(w["active"])), ("Pinda requests", str(w["requests"])), ("Tokens used", f"{w['tokens'] / 1e6:.2f} M")]
+    if w.get("top"):
+        rows.append(("Most used", ", ".join(w["top"])))
+    if w.get("joined"):
+        rows.append(("New members", ", ".join(w["joined"][:8])))
+    table = "".join(f'<tr><td style="padding:6px 16px 6px 0;color:#666">{html.escape(k)}</td><td style="padding:6px 0"><strong>{html.escape(v)}</strong></td></tr>'
+                    for k, v in rows)
+    inner = (f'<p style="margin:0 0 14px">Hi {_first(name)},</p>'
+             f'<p style="margin:0 0 10px">Here is how <strong>{html.escape(org_name)}</strong> used DSCVR over the last 7 days.</p>'
+             f'<table role="presentation" cellspacing="0" cellpadding="0">{table}</table>'
+             f'{button("Open usage", app + "/team")}')
+    deliver([{"to": email, "subject": f"{org_name} on DSCVR: your week",
+              "html": layout(inner, preheader=f"{w['active']} active members, {w['requests']} Pinda requests.",
+                             footer=f"You get this because a {html.escape(org_name)} admin turned on the weekly summary. "
+                                    f'Turn it off in <a href="{app}/team" style="color:#8a8a93">Team settings</a>.')}])

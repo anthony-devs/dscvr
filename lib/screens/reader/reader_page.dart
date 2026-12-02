@@ -79,7 +79,7 @@ class _ReaderPageState extends State<ReaderPage> {
 
   PindaController _pindaFor(LibraryItem item) {
     final s = context.services;
-    return _pinda ??= PindaController(
+    return _pinda ??= (PindaController(
       repo: s.repo,
       service: s.pinda,
       context: PindaContext(scope: PindaScope.material, id: item.id, label: item.title),
@@ -87,7 +87,7 @@ class _ReaderPageState extends State<ReaderPage> {
       onReply: (reply, voice) {
         if (voice) s.voice.speak(reply.text);
       },
-    );
+    )..resumeLatest());
   }
 
   Future<void> _rate(LibraryItem item, int stars) async {
@@ -205,14 +205,23 @@ class _ReaderPageState extends State<ReaderPage> {
                 borderRadius: BorderRadius.circular(Radii.md + 4),
                 child: BackdropFilter(
                   filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  // Five tabs with icons don't fit a phone; below 420px show labels only.
                   child: TourTarget(id: 'reader.tabs', child: Segmented<_Pane>(
-                    options: const [
-                      (_Pane.read, 'Read', Ic.book),
-                      (_Pane.notes, 'Notes', Ic.notebook),
-                      (_Pane.pinda, 'Pinda', Ic.pinda),
-                      (_Pane.study, 'Study', Ic.exam),
-                      (_Pane.parliament, 'Check', Ic.scale),
-                    ],
+                    options: MediaQuery.sizeOf(context).width < 420
+                        ? const <(_Pane, String, IconData?)>[
+                            (_Pane.read, 'Read', null),
+                            (_Pane.notes, 'Notes', null),
+                            (_Pane.pinda, 'Pinda', null),
+                            (_Pane.study, 'Study', null),
+                            (_Pane.parliament, 'Check', null),
+                          ]
+                        : const <(_Pane, String, IconData?)>[
+                            (_Pane.read, 'Read', Ic.book),
+                            (_Pane.notes, 'Notes', Ic.notebook),
+                            (_Pane.pinda, 'Pinda', Ic.pinda),
+                            (_Pane.study, 'Study', Ic.exam),
+                            (_Pane.parliament, 'Check', Ic.scale),
+                          ],
                     value: _mobilePane,
                     expand: true,
                     onChanged: (p) => setState(() => _mobilePane = p),

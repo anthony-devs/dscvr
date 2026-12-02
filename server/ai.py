@@ -323,6 +323,16 @@ def failure_reason(e: Exception) -> str:
     return "Pinda could not finish that answer. Please try again."
 
 
+def billable_input(u: Any) -> int:
+    """Input tokens weighted the way the API bills them: cache writes cost 1.25x
+    and cache reads 0.1x of a normal input token. Metering raw totals would burn
+    people's allowance about 10x too fast on follow-up questions about a PDF."""
+    base = int(getattr(u, "input_tokens", 0) or 0)
+    write = int(getattr(u, "cache_creation_input_tokens", 0) or 0)
+    read = int(getattr(u, "cache_read_input_tokens", 0) or 0)
+    return base + round(write * 1.25) + round(read * 0.1)
+
+
 def stream_text(*, system: str, messages: list[dict[str, Any]], max_tokens: int,
                 usage: dict[str, int], model: str | None = None) -> Iterator[str]:
     """Yields SSE events for a streamed Claude reply. Fills `usage` with
@@ -339,9 +349,7 @@ def stream_text(*, system: str, messages: list[dict[str, Any]], max_tokens: int,
                     started = True
                     yield sse({"type": "delta", "text": text})
                 final = stream.get_final_message()
-                usage["input"] = int(getattr(final.usage, "input_tokens", 0) or 0) + int(
-                    getattr(final.usage, "cache_read_input_tokens", 0) or 0) + int(
-                    getattr(final.usage, "cache_creation_input_tokens", 0) or 0)
+                usage["input"] = billable_input(final.usage)
                 usage["output"] = int(getattr(final.usage, "output_tokens", 0) or 0)
             metrics.ai(True)
             yield sse({"type": "done"})
@@ -386,7 +394,7 @@ def complete(*, system: str, prompt: str | list[dict[str, Any]], max_tokens: int
             resp = client().messages.create(**kwargs)
         else:
             raise
-    usage["input"] = usage.get("input", 0) + int(getattr(resp.usage, "input_tokens", 0) or 0)
+    usage["input"] = usage.get("input", 0) + billable_input(resp.usage)
     usage["output"] = usage.get("output", 0) + int(getattr(resp.usage, "output_tokens", 0) or 0)
     if tools:
         for block in resp.content:

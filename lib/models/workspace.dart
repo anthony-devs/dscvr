@@ -296,6 +296,10 @@ class OrgMember {
   final String email;
   final String role;
   bool get isAdmin => role == 'admin';
+  bool get isViewer => role == 'viewer';
+
+  /// "Admin", "Member" or "Viewer".
+  String get roleLabel => switch (role) { 'admin' => 'Admin', 'viewer' => 'Viewer', _ => 'Member' };
 
   factory OrgMember.fromMap(Map<String, dynamic> m) => OrgMember(
         uid: m['uid'] as String? ?? '',
@@ -407,11 +411,19 @@ class Organization {
     this.estimate = UsageBill.empty,
     this.daily = const [],
     this.pricing = const EnterprisePricing(),
+    this.isOwner = false,
+    this.ownerUid,
+    this.pindaEnabled = true,
+    this.settings = const OrgSettings(),
   });
 
   final String id;
   final String name;
   final String role;
+  final bool isOwner;
+  final String? ownerUid;
+  final bool pindaEnabled;
+  final OrgSettings settings;
   final String? inviteCode;
   final List<OrgMember> members;
   final String? month;
@@ -420,11 +432,16 @@ class Organization {
   final EnterprisePricing pricing;
 
   bool get isAdmin => role == 'admin';
+  bool get isViewer => role == 'viewer';
 
   factory Organization.fromMap(Map<String, dynamic> m) => Organization(
         id: m['id'] as String? ?? '',
         name: m['name'] as String? ?? '',
         role: m['role'] as String? ?? 'member',
+        isOwner: m['isOwner'] as bool? ?? false,
+        ownerUid: m['ownerUid'] as String?,
+        pindaEnabled: m['pindaEnabled'] as bool? ?? true,
+        settings: OrgSettings.fromMap((m['settings'] as Map?)?.cast<String, dynamic>()),
         inviteCode: m['inviteCode'] as String?,
         members: [for (final x in (m['members'] as List? ?? const [])) if (x is Map) OrgMember.fromMap(x.cast<String, dynamic>())],
         month: m['month'] as String?,
@@ -446,5 +463,106 @@ class PaperRating {
         average: (m?['average'] as num?)?.toDouble(),
         count: (m?['count'] as num?)?.toInt() ?? 0,
         mine: (m?['mine'] as num?)?.toInt(),
+      );
+}
+
+
+/// An organisation's admin controls (admins only see these).
+@immutable
+class OrgSettings {
+  const OrgSettings({
+    this.aiEnabled = true,
+    this.domainAllowlist = const [],
+    this.retentionDays = 0,
+    this.slackConnected = false,
+    this.weeklyDigest = false,
+    this.billing = const {},
+  });
+
+  final bool aiEnabled;
+  final List<String> domainAllowlist;
+  final int retentionDays;
+  final bool slackConnected;
+  final bool weeklyDigest;
+  final Map<String, String> billing;
+
+  factory OrgSettings.fromMap(Map<String, dynamic>? m) => OrgSettings(
+        aiEnabled: m?['aiEnabled'] as bool? ?? true,
+        domainAllowlist: [for (final d in (m?['domainAllowlist'] as List? ?? const [])) '$d'],
+        retentionDays: (m?['retentionDays'] as num?)?.toInt() ?? 0,
+        slackConnected: m?['slackConnected'] as bool? ?? false,
+        weeklyDigest: m?['weeklyDigest'] as bool? ?? false,
+        billing: {for (final e in ((m?['billing'] as Map?) ?? const {}).entries) '${e.key}': '${e.value}'},
+      );
+}
+
+/// One line of the organisation's audit log.
+@immutable
+class AuditEvent {
+  const AuditEvent({required this.time, required this.who, required this.label, required this.detail});
+  final DateTime? time;
+  final String who;
+  final String label;
+  final String detail;
+
+  factory AuditEvent.fromMap(Map<String, dynamic> m) {
+    final meta = (m['meta'] as Map?) ?? const {};
+    final extra = [for (final e in meta.entries) '${e.key}: ${e.value}'].join(', ');
+    return AuditEvent(
+      time: DateTime.tryParse(m['ts'] as String? ?? '')?.toLocal(),
+      who: (m['actorName'] as String?)?.isNotEmpty == true ? m['actorName'] as String : (m['actor'] as String? ?? ''),
+      label: m['label'] as String? ?? '',
+      detail: [m['target'] as String? ?? '', extra].where((x) => x.isNotEmpty).join('  ·  '),
+    );
+  }
+}
+
+/// One member's usage for a month.
+@immutable
+class MemberUsage {
+  const MemberUsage({
+    required this.name,
+    required this.email,
+    required this.role,
+    required this.seatDays,
+    required this.requests,
+    required this.tokens,
+    required this.costUsd,
+  });
+  final String name;
+  final String email;
+  final String role;
+  final int seatDays;
+  final int requests;
+  final int tokens;
+  final double costUsd;
+
+  factory MemberUsage.fromMap(Map<String, dynamic> m) => MemberUsage(
+        name: m['name'] as String? ?? '',
+        email: m['email'] as String? ?? '',
+        role: m['role'] as String? ?? '',
+        seatDays: (m['seatDays'] as num?)?.toInt() ?? 0,
+        requests: (m['requests'] as num?)?.toInt() ?? 0,
+        tokens: ((m['inputTokens'] as num?)?.toInt() ?? 0) + ((m['outputTokens'] as num?)?.toInt() ?? 0),
+        costUsd: ((m['seatCostUsd'] as num?)?.toDouble() ?? 0) + ((m['aiCostUsd'] as num?)?.toDouble() ?? 0),
+      );
+}
+
+/// An organisation API key. The secret itself is only returned once, when it is made.
+@immutable
+class ApiKeyInfo {
+  const ApiKeyInfo({required this.id, required this.name, required this.prefix, required this.revoked, this.lastUsedAt});
+  final String id;
+  final String name;
+  final String prefix;
+  final bool revoked;
+  final DateTime? lastUsedAt;
+
+  factory ApiKeyInfo.fromMap(Map<String, dynamic> m) => ApiKeyInfo(
+        id: m['id'] as String? ?? '',
+        name: m['name'] as String? ?? '',
+        prefix: m['prefix'] as String? ?? '',
+        revoked: m['revoked'] as bool? ?? false,
+        lastUsedAt: DateTime.tryParse(m['lastUsedAt'] as String? ?? '')?.toLocal(),
       );
 }

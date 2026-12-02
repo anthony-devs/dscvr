@@ -50,7 +50,7 @@ class RecentPage extends StatelessWidget {
               style: context.isCompact ? context.text.displaySmall : context.text.displayMedium),
           const SizedBox(height: 6),
           Text(
-            '${DateFormat('EEEE, d MMMM').format(DateTime.now())}  ·  ${lib.items.length} items across ${lib.categories.length} categories',
+            '${DateFormat('EEEE, d MMMM').format(DateTime.now())}  ·  ${lib.items.length} ${lib.items.length == 1 ? 'item' : 'items'} across ${lib.categories.length} ${lib.categories.length == 1 ? 'category' : 'categories'}',
             style: AppTheme.sans(fontSize: 14, color: c.inkMuted),
           ),
           const SizedBox(height: 22),

@@ -13,7 +13,7 @@
  *
  * Bump VERSION to force-drop old caches.
  */
-const VERSION = 'dscvr-v5';
+const VERSION = 'dscvr-v7';
 const NETWORK_WAIT_MS = 2500;
 const SHELL = ['./', 'index.html', 'flutter_bootstrap.js', 'manifest.json', 'favicon.png?v=2', 'favicon.svg?v=2', 'icons/Icon-192.png?v=2'];
 
@@ -92,6 +92,15 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin === self.location.origin) {
     if (url.pathname.endsWith('/sw.js') || url.pathname.endsWith('version.json')) return;
+    // main.<hash>.dart.js never changes once built (a new build gets a new name),
+    // so serve it straight from the cache instead of waiting on the network.
+    if (/\/main\.[0-9a-f]+\.dart\.js$/.test(url.pathname)) {
+      event.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+        if (res && res.ok) saveBundle(req, res);
+        return res;
+      })));
+      return;
+    }
     if (/\.(?:m?js|wasm)$/.test(url.pathname)) {
       event.respondWith(networkFirst(req, null, event.clientId));
       return;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dscvr/config/env.dart';
+import 'package:dscvr/screens/consent.dart';
 import 'package:dscvr/state/services.dart';
 import 'package:dscvr/theme/app_theme.dart';
 import 'package:dscvr/theme/tokens.dart';
@@ -395,6 +396,10 @@ class _PageTourGateState extends State<PageTourGate> {
     if (key == null || Env.demo) return;
     _t = Timer(const Duration(milliseconds: 1400), () {
       if (!mounted) return;
+      if (Consent.pending.value) {
+        _schedule();
+        return;
+      }
       final s = Services.of(context);
       if (!s.settings.tourSeen || s.settings.pageTourSeen(key) || !s.session.user.onboarded) return;
       if (ModalRoute.of(context)?.isCurrent != true) return;

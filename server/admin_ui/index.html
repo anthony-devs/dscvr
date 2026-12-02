@@ -86,7 +86,7 @@ tr:last-child td{border-bottom:0}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .toolbar{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
 .toolbar input{max-width:360px}
-.toolbar select{max-width:180px}
+.toolbar select{max-width:190px;width:auto}
 .split{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;align-items:start}
 .panel{position:sticky;top:20px}
 .split.wide{grid-template-columns:minmax(0,340px) minmax(0,1fr)}
@@ -286,56 +286,159 @@ VIEWS.overview = async (view, menu) => {
 };
 
 // ── users ───────────────────────────────────────────────────────────
-let USERQ = '', USERED = '', USERSEL = '';
+const UF = {q: '', edition: '', plan: '', segment: '', sort: 'newest', offset: 0};
+let USERSEL = '';
+const SEGS = [['', 'Everyone'], ['new7', 'New this week'], ['active7', 'Active this week'], ['dormant', 'Not seen in 30 days'], ['unverified', 'Email not verified'],
+  ['optin', 'Wants product updates'], ['noterms', "Hasn't accepted the terms yet"], ['notonboarded', "Didn't finish setup"], ['disabled', 'Disabled'], ['paid', 'Paying or gifted plan']];
+const AVCOL = ['#6d4fd8', '#2f6fd6', '#178a57', '#a86b00', '#c2372d', '#0e7c86'];
+const avatar = (u, size = 34) => h('div', {style: `width:${size}px;height:${size}px;border-radius:50%;background:${AVCOL[[...(u.uid || 'x')].reduce((a, c) => a + c.charCodeAt(0), 0) % AVCOL.length]};color:#fff;display:grid;place-items:center;font-weight:600;font-size:${Math.round(size * .42)}px;flex:none`}, ((u.displayName || u.email || '?').trim()[0] || '?').toUpperCase());
+const METHOD = {'google.com': 'Google', password: 'Email & password', 'microsoft.com': 'Microsoft', 'apple.com': 'Apple'};
+const methods = u => (u.providers || []).map(p => METHOD[p] || p).join(', ') || '—';
+const pill = (text, cls) => h('span', {class: 'pill ' + (cls || '')}, text);
+const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '0%';
+const longDate = v => v ? new Date(v).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}) : '—';
+const copyText = (text, msg) => navigator.clipboard.writeText(text).then(() => toast(msg || 'Copied'), () => toast('Could not copy', true));
+const userQuery = (extra = {}) => new URLSearchParams(Object.entries({...UF, ...extra}).filter(([, v]) => v !== '' && v != null)).toString();
+
 VIEWS.users = async (view, menu) => {
-  const q = h('input', {placeholder: 'Search by email, name or user id', value: USERQ});
-  const sel = h('select', {}, [['', 'Newest first'], ['students', 'Students'], ['researchers', 'Researchers'], ['enterprise', 'Enterprise']].map(([v, l]) => h('option', {value: v, selected: v === USERED}, l)));
-  const list = h('div', {}, h('div', {class: 'skel'})), panel = h('div', {class: 'panel'});
-  const go = () => { USERQ = q.value.trim(); USERED = sel.value; load(); };
-  q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  sel.addEventListener('change', go);
+  const tiles = h('div', {class: 'grid g4', style: 'margin-bottom:16px'}), list = h('div', {}, h('div', {class: 'skel'})), panel = h('div', {class: 'panel'}), pager = h('div', {class: 'row', style: 'margin-top:12px'});
+  const q = h('input', {placeholder: 'Search name, email, organisation or user id', value: UF.q, 'aria-label': 'Search users'});
+  const opt = (pairs, cur) => pairs.map(([v, l]) => h('option', {value: v, selected: v === cur}, l));
+  const edSel = h('select', {'aria-label': 'Edition'}, opt([['', 'All editions'], ['students', 'Students'], ['researchers', 'Researchers'], ['enterprise', 'Enterprise']], UF.edition));
+  const planSel = h('select', {'aria-label': 'Plan'}, opt([['', 'Any plan'], ['free', 'Free'], ['paid', 'Any paid or gifted'], ['student_plus', 'Student Plus'], ['research_plus', 'Research Plus'], ['max', 'DSCVR Max'], ['enterprise', 'Enterprise']], UF.plan));
+  const segSel = h('select', {'aria-label': 'Group'}, opt(SEGS, UF.segment));
+  const sortSel = h('select', {'aria-label': 'Sort'}, opt([['newest', 'Newest first'], ['oldest', 'Oldest first'], ['seen', 'Recently active'], ['name', 'Name A to Z']], UF.sort));
+  const apply = () => { Object.assign(UF, {q: q.value.trim(), edition: edSel.value, plan: planSel.value, segment: segSel.value, sort: sortSel.value, offset: 0}); load(); };
+  const clear = () => { Object.assign(UF, {q: '', edition: '', plan: '', segment: '', sort: 'newest', offset: 0}); q.value = ''; edSel.value = planSel.value = segSel.value = ''; sortSel.value = 'newest'; load(); };
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') apply(); });
+  for (const s of [edSel, planSel, segSel, sortSel]) s.addEventListener('change', apply);
+  async function csv(ev) {
+    ev.target.disabled = true;
+    try {
+      const res = await fetch('/admin/api/users.csv?' + userQuery({offset: ''}), {headers: {Authorization: 'Bearer ' + TOKEN}});
+      if (!res.ok) throw new Error('Export failed (' + res.status + ')');
+      const a = h('a', {href: URL.createObjectURL(await res.blob()), download: 'dscvr-users.csv'});
+      document.body.append(a); a.click(); a.remove(); toast('Downloaded the users you filtered');
+    } catch (e) { toast(e.message, true); }
+    ev.target.disabled = false;
+  }
+
+  function drawTiles(s) {
+    const T = [
+      ['Users', num(s.total), `${pct(s.verified, s.total)} verified their email`, ''],
+      ['New this week', num(s.new7), 'joined in the last 7 days', 'new7'],
+      ['Active this week', num(s.active7), `${pct(s.active7, s.total)} of everyone`, 'active7'],
+      ['Wants updates', num(s.optin), `${pct(s.optin, s.total)} opted in to email`, 'optin'],
+      ['Paying or gifted', num(s.paid), `${num((s.plans || {}).free || 0)} on Free`, 'paid'],
+      ['Not seen in 30 days', num(s.dormant), 'worth a nudge', 'dormant'],
+      ["Didn't finish setup", num(s.notOnboarded), 'signed up, never onboarded', 'notonboarded'],
+      ['Disabled', num(s.disabled), 'sign-in blocked', 'disabled'],
+    ];
+    put(tiles, T.map(([label, value, note, seg]) => {
+      const on = seg === UF.segment && (seg || (!UF.q && !UF.edition && !UF.plan));
+      const t = stat(label, value, note);
+      t.style.cssText = `cursor:pointer;padding:14px 16px;${on ? 'outline:2px solid var(--violet);outline-offset:-2px' : ''}`;
+      t.querySelector('b').style.fontSize = '24px';
+      t.addEventListener('click', () => { if (seg === '') { clear(); return; } UF.segment = seg; UF.offset = 0; segSel.value = seg; load(); });
+      return t;
+    }));
+  }
+
   async function load() {
     try {
-      const d = await api(`/admin/api/users?q=${encodeURIComponent(USERQ)}&edition=${USERED}`);
-      put(list, d.users.length ? card(null, h('table', {}, h('tr', {}, h('th', {}, 'User'), h('th', {}, 'Edition'), h('th', {class: 'hide-sm'}, 'Joined')),
-        d.users.map(x => h('tr', {class: 'click', onclick: () => { USERSEL = x.uid; detail(); }}, h('td', {}, h('div', {}, x.displayName || '(no name)'), h('div', {class: 's'}, x.email || x.uid)), h('td', {}, ed(x.edition), x.plan && x.plan !== 'free' && x.plan !== 'enterprise' ? h('span', {class: 'pill good', style: 'margin-left:6px'}, PLAN[x.plan]) : null), h('td', {class: 's hide-sm'}, when(x.createdAt))))))
-        : h('div', {class: 'empty'}, 'No users match.'));
+      const d = await api('/admin/api/users?' + userQuery());
+      drawTiles(d.summary);
+      put(list, d.users.length ? card(null, h('table', {},
+        h('tr', {}, h('th', {}, 'User'), h('th', {}, 'Plan'), h('th', {}, 'Status'), h('th', {class: 'hide-sm'}, 'Last seen'), h('th', {class: 'hide-sm'}, 'Joined')),
+        d.users.map(x => h('tr', {class: 'click', style: x.uid === USERSEL ? 'background:var(--panel2)' : '', onclick: () => { USERSEL = x.uid; detail(); load(); }},
+          h('td', {}, h('div', {class: 'row', style: 'flex-wrap:nowrap;gap:10px'}, avatar(x),
+            h('div', {style: 'min-width:0'}, h('div', {style: 'font-weight:600'}, x.displayName || '(no name)'), h('div', {class: 's', style: 'overflow:hidden;text-overflow:ellipsis'}, x.email || x.uid),
+              h('div', {class: 's'}, [methods(x) !== '—' ? methods(x) : null, x.org ? x.org + (x.orgRole ? ' (' + x.orgRole + ')' : '') : null].filter(Boolean).join(' · '))))),
+          h('td', {}, h('div', {}, x.plan === 'free' ? pill('Free') : pill(PLAN[x.plan] || x.plan, x.plan === 'enterprise' ? '' : 'good')), h('div', {style: 'margin-top:4px'}, ed(x.edition))),
+          h('td', {}, h('div', {class: 'row', style: 'gap:4px'}, x.disabled ? pill('Disabled', 'bad') : null, x.verified ? pill('✓ Verified', 'good') : pill('Unverified', 'warn'), x.updates ? pill('Updates') : null, !x.onboarded ? pill('No setup', 'warn') : null)),
+          h('td', {class: 's hide-sm'}, x.lastSeen ? when(x.lastSeen) : 'never'),
+          h('td', {class: 's hide-sm'}, when(x.createdAt))))))
+        : h('div', {class: 'card'}, h('div', {class: 'empty'}, 'No users match these filters.', h('div', {style: 'margin-top:10px'}, h('button', {class: 'small', onclick: clear}, 'Clear filters')))));
+      const from = d.matched ? d.offset + 1 : 0, to = Math.min(d.offset + d.limit, d.matched);
+      put(pager, h('span', {class: 's'}, `${from}–${to} of ${num(d.matched)}${d.matched !== d.summary.total ? ' matching' : ''} (${num(d.summary.total)} users in total)`),
+        h('div', {style: 'margin-left:auto', class: 'row'},
+          h('button', {class: 'small', disabled: d.offset === 0, onclick: () => { UF.offset = Math.max(0, d.offset - d.limit); load(); }}, 'Previous'),
+          h('button', {class: 'small', disabled: to >= d.matched, onclick: () => { UF.offset = d.offset + d.limit; load(); }}, 'Next')));
     } catch (e) { put(list, h('div', {class: 'err'}, e.message)); }
   }
+
   async function detail() {
-    if (!USERSEL) { put(panel, card(null, h('div', {class: 'empty'}, 'Pick a user to see their account.'))); return; }
+    if (!USERSEL) { put(panel, card(null, h('div', {class: 'empty'}, 'Pick a user to see everything about their account.'))); return; }
     put(panel, card(null, h('div', {class: 'skel'})));
     try {
-      const d = await api('/admin/api/users/' + encodeURIComponent(USERSEL)), u = d.user, au = d.auth || {};
+      const d = await api('/admin/api/users/' + encodeURIComponent(USERSEL)), u = d.user, au = d.auth || {}, cs = d.consent || {}, pf = d.profile || {};
       const act = (label, path, body, cls, msg) => h('button', {class: 'small ' + (cls || ''), onclick: async ev => { ev.target.disabled = true; try { await api(path, body); toast(msg); detail(); load(); } catch (e) { toast(e.message, true); } ev.target.disabled = false; }}, label);
       const base = '/admin/api/users/' + encodeURIComponent(u.uid);
+      const sec = t => h('h2', {style: 'margin-top:20px'}, t);
+      const note = h('textarea', {rows: 3, maxlength: '1000', placeholder: 'A private note. Only staff see this.', style: 'resize:vertical'}, d.note.text || '');
       put(panel, card(null,
-        h('div', {class: 'row'}, h('div', {}, h('h3', {class: 'serif', style: 'margin:0;font-size:22px'}, u.displayName || '(no name)'), h('div', {class: 's'}, u.email)), h('div', {style: 'margin-left:auto'}, au.disabled ? h('span', {class: 'pill bad'}, 'Disabled') : h('span', {class: 'pill good'}, 'Active'))),
-        h('dl', {class: 'kv', style: 'margin-top:16px'},
+        h('div', {class: 'row', style: 'flex-wrap:nowrap;gap:12px'}, avatar(u, 46), h('div', {style: 'min-width:0'}, h('h3', {class: 'serif', style: 'margin:0;font-size:22px'}, u.displayName || '(no name)'), h('div', {class: 's', style: 'word-break:break-all'}, u.email || '(no email)')),
+          h('div', {style: 'margin-left:auto'}, au.disabled ? pill('Disabled', 'bad') : pill('Active', 'good'))),
+        h('div', {class: 'row', style: 'margin-top:12px'},
+          u.email ? h('button', {class: 'small', onclick: () => copyText(u.email, 'Email copied')}, 'Copy email') : null,
+          u.email ? h('a', {href: 'mailto:' + u.email, style: 'text-decoration:none'}, h('button', {class: 'small'}, 'Email them')) : null,
+          h('button', {class: 'small', onclick: () => copyText(u.uid, 'User id copied')}, 'Copy id')),
+
+        sec('Account'),
+        h('dl', {class: 'kv'},
           h('dt', {}, 'Edition'), h('dd', {}, ed(u.edition), d.org ? h('span', {class: 's'}, ` ${d.org.name} (${d.org.role})`) : null),
-          h('dt', {}, 'Role'), h('dd', {}, u.role || '—'),
-          h('dt', {}, 'Joined'), h('dd', {}, when(u.createdAt)),
-          h('dt', {}, 'Last sign-in'), h('dd', {}, when(au.lastSignInAt)),
-          h('dt', {}, 'Sign-in'), h('dd', {}, (au.providers || []).join(', ') || '—', au.emailVerified ? '' : h('span', {class: 's'}, ' · email not verified')),
-          h('dt', {}, 'Library'), h('dd', {}, `${num(d.counts.materials)} materials · ${num(d.counts.categories)} categories`),
-          h('dt', {}, 'Work'), h('dd', {}, `${num(d.counts.reports)} reports · ${num(d.counts.sessions)} sessions · ${num(d.counts.conversations)} chats`),
           h('dt', {}, 'Plan'), h('dd', {}, PLAN[d.plan.id] || d.plan.id, d.plan.status && d.plan.status !== 'active' ? h('span', {class: 's'}, ` · ${d.plan.status}${d.plan.endsAt ? ' until ' + new Date(d.plan.endsAt).toLocaleDateString() : ''}`) : null, d.plan.paystack ? h('span', {class: 's'}, ' · Paystack') : null),
-          h('dt', {}, 'Usage'), h('dd', {}, d.usage.meter ? `${d.usage.meter.dayPct}% of today · ${d.usage.meter.monthPct}% of this month` : 'Metered (enterprise)'),
-          h('dt', {}, 'AI all time'), h('dd', {}, `${num(d.usage.total)} requests · ${tok(d.usage.inputTokens + d.usage.outputTokens)} tokens · ${usd(d.usage.costUsd)} cost`),
+          h('dt', {}, 'Joined'), h('dd', {}, longDate(au.createdAt || u.createdAt), h('span', {class: 's'}, ' · ' + when(au.createdAt || u.createdAt))),
+          h('dt', {}, 'Last sign-in'), h('dd', {}, au.lastSignInAt ? [longDate(au.lastSignInAt), h('span', {class: 's'}, ' · ' + when(au.lastSignInAt))] : 'never'),
+          h('dt', {}, 'Signs in with'), h('dd', {}, (au.providers || []).map(p => METHOD[p] || p).join(', ') || '—'),
+          h('dt', {}, 'Email'), h('dd', {}, au.emailVerified ? pill('✓ Verified', 'good') : pill('Not verified', 'warn')),
+          h('dt', {}, 'Role'), h('dd', {}, [u.role, pf.profession].filter(Boolean).join(' · ') || '—'),
+          h('dt', {}, 'Setup'), h('dd', {}, pf.onboarded ? 'Finished' : pill('Not finished', 'warn')),
+          h('dt', {}, 'Interests'), h('dd', {}, (d.interests || []).length ? h('div', {class: 'row', style: 'gap:4px'}, d.interests.slice(0, 12).map(i => pill(i))) : '—')),
+
+        sec('Consent and email'),
+        h('dl', {class: 'kv'},
+          h('dt', {}, 'Terms'), h('dd', {}, cs.termsAcceptedAt ? `Accepted ${longDate(cs.termsAcceptedAt)}${cs.termsVersion ? ' (version ' + cs.termsVersion + ')' : ''}` : pill('Not accepted yet', 'warn')),
+          h('dt', {}, 'Product updates'), h('dd', {}, cs.emailUpdates ? `Yes${cs.updatesConsentAt ? ', since ' + longDate(cs.updatesConsentAt) : ''}` : 'No'),
+          h('dt', {}, 'Alert emails'), h('dd', {}, pf.alertsEmail ? 'On' : 'Off'),
+          h('dt', {}, 'Welcome email'), h('dd', {}, cs.welcomeSentAt ? 'Sent ' + longDate(cs.welcomeSentAt) : 'Not sent')),
+
+        sec('Library and work'),
+        h('dl', {class: 'kv'},
+          h('dt', {}, 'Library'), h('dd', {}, `${num(d.counts.materials)} materials · ${num(d.counts.categories)} categories`),
+          h('dt', {}, 'Work'), h('dd', {}, `${num(d.counts.reports)} reports · ${num(d.counts.sessions)} sessions · ${num(d.counts.conversations)} chats`)),
+
+        sec('Pinda usage'),
+        d.usage.meter ? h('div', {style: 'margin-bottom:10px'},
+          h('div', {class: 's'}, `Today ${d.usage.meter.dayPct}%`), h('div', {class: 'meter'}, h('i', {style: `width:${Math.min(100, d.usage.meter.dayPct)}%`})),
+          h('div', {class: 's', style: 'margin-top:8px'}, `This month ${d.usage.meter.monthPct}%`), h('div', {class: 'meter'}, h('i', {style: `width:${Math.min(100, d.usage.meter.monthPct)}%`}))) : h('div', {class: 's', style: 'margin-bottom:8px'}, 'Metered through their organisation.'),
+        h('dl', {class: 'kv'},
+          h('dt', {}, 'All time'), h('dd', {}, `${num(d.usage.total)} requests · ${tok(d.usage.inputTokens + d.usage.outputTokens)} tokens`),
+          h('dt', {}, 'Cost to you'), h('dd', {}, `${usd(d.usage.costUsd)} all time · ${usd(d.monthCostUsd)} this month · ${usd(d.usage.todayUsd)} today`),
           h('dt', {}, 'User id'), h('dd', {class: 'mono'}, u.uid)),
-        h('h2', {style: 'margin-top:18px'}, 'Devices'),
-        d.devices.length ? h('table', {}, d.devices.map(x => h('tr', {}, h('td', {}, x.label || x.platform), h('td', {class: 's'}, when(x.lastActiveAt)), h('td', {}, x.revoked ? h('span', {class: 'pill'}, 'Signed out') : h('span', {class: 'pill good'}, 'Signed in'))))) : h('div', {class: 's'}, 'No devices recorded.'),
-        h('h2', {style: 'margin-top:18px'}, 'Actions'),
+
+        sec('Devices'),
+        d.devices.length ? h('table', {}, d.devices.map(x => h('tr', {}, h('td', {}, x.label || x.platform || 'Device'), h('td', {class: 's'}, when(x.lastActiveAt)), h('td', {}, x.revoked ? pill('Signed out') : pill('Signed in', 'good'))))) : h('div', {class: 's'}, 'No devices recorded.'),
+
+        sec('Private note'),
+        note,
+        h('div', {class: 'row', style: 'margin-top:8px'}, h('button', {class: 'small', onclick: async ev => { ev.target.disabled = true; try { await api(base + '/note', {note: note.value}); toast('Note saved'); } catch (e) { toast(e.message, true); } ev.target.disabled = false; }}, 'Save note'),
+          d.note.at ? h('span', {class: 's'}, `Last edited ${when(d.note.at)}${d.note.by ? ' by ' + d.note.by : ''}`) : null),
+
+        sec('Actions'),
         h('div', {class: 'row'},
           u.edition !== 'enterprise' ? act(u.edition === 'students' ? 'Switch to Researchers' : 'Switch to Students', base + '/edition', {edition: u.edition === 'students' ? 'researchers' : 'students'}, '', 'Edition changed') : null,
           act('Reset usage meter', base + '/reset-allowance', {}, '', 'Usage reset'),
           u.edition !== 'enterprise' ? h('button', {class: 'small', onclick: async ev => { const p = prompt('Give which plan? student_plus, research_plus, max, or free to remove', 'research_plus'); if (!p) return; let days = 30; if (p !== 'free') { days = parseInt(prompt('For how many days?', '30') || '0', 10); if (!days) return; } ev.target.disabled = true; try { await api(base + '/plan', {plan: p.trim(), days}); toast(p === 'free' ? 'Back on Free' : `${PLAN[p.trim()] || p} for ${days} days`); detail(); load(); } catch (e) { toast(e.message, true); } ev.target.disabled = false; }}, 'Give a plan') : null,
           act('Sign out everywhere', base + '/signout', {}, '', 'Signed out of every device'),
           au.disabled ? act('Enable account', base + '/disable', {disabled: false}, '', 'Account enabled')
-            : h('button', {class: 'small danger', onclick: async ev => { const c = prompt('This blocks sign-in and signs them out everywhere. Type DISABLE to confirm.'); if (c !== 'DISABLE') return; const reason = prompt('Reason (kept in the audit log)') || ''; ev.target.disabled = true; try { await api(base + '/disable', {disabled: true, confirm: c, reason}); toast('Account disabled'); detail(); } catch (e) { toast(e.message, true); } ev.target.disabled = false; }}, 'Disable account'))));
+            : h('button', {class: 'small danger', onclick: async ev => { const c = prompt('This blocks sign-in and signs them out everywhere. Type DISABLE to confirm.'); if (c !== 'DISABLE') return; const reason = prompt('Reason (kept in the audit log)') || ''; ev.target.disabled = true; try { await api(base + '/disable', {disabled: true, confirm: c, reason}); toast('Account disabled'); detail(); load(); } catch (e) { toast(e.message, true); } ev.target.disabled = false; }}, 'Disable account'))));
     } catch (e) { put(panel, card(null, h('div', {class: 'err'}, e.message))); }
   }
-  put(view, header('Users', 'Find an account, see what they use, and help them.', null, menu), h('div', {class: 'toolbar'}, q, sel, h('button', {class: 'primary', onclick: go}, 'Search')), h('div', {class: 'split'}, list, panel));
+
+  put(view, header('Users', 'Everyone with an account. Search, group, and open anyone to see how they use DSCVR.', h('button', {onclick: csv}, 'Download CSV'), menu), tiles,
+    h('div', {class: 'toolbar'}, q, edSel, planSel, segSel, sortSel, h('button', {class: 'primary', onclick: apply}, 'Search'), h('button', {onclick: clear}, 'Clear')),
+    h('div', {class: 'split'}, h('div', {}, list, pager), panel));
   load(); detail();
 };
 
@@ -450,7 +553,7 @@ VIEWS.emails = async (view, menu) => {
   const to = h('input', {type: 'email', placeholder: 'your@email.com', style: 'max-width:280px'});
   const send = async (test) => {
     if (!test && !confirm(`Send "${subject.value}" to ${d.recipients} people? This can't be undone.`)) return;
-    try { const out = await api('/admin/api/emails/send', {subject: subject.value, body: bodyEl.value, test, to: to.value, confirm: test ? undefined : 'SEND'}); toast(test ? 'Test sent' : `Sent to ${out.sent}${out.failed ? `, ${out.failed} failed` : ''}`); } catch (e) { toast(e.message, true); }
+    try { const out = await api('/admin/api/emails/send', {subject: subject.value, body: bodyEl.value, test, to: to.value, confirm: test ? undefined : 'SEND'}); toast(test ? 'Test sent to ' + to.value : `Sent to ${out.sent}${out.failed ? `, ${out.failed} failed` : ''}`); } catch (e) { toast(e.message, true); }
   };
   put(view, header('Emails', `Product updates go to the ${num(d.recipients)} people who turned them on and verified their email.`, null, menu),
     !d.configured ? h('div', {class: 'banner'}, 'Email isn\'t set up yet. Add SMTP_USER and SMTP_PASSWORD (a Zoho app password) with ./scripts/gcp.sh secret, then redeploy the server.') : null,

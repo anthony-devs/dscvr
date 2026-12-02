@@ -1,7 +1,10 @@
 import 'package:dscvr/data/api.dart';
 import 'package:dscvr/models/auth.dart';
+import 'package:dscvr/screens/auth_soft.dart';
 import 'package:dscvr/screens/auth_widgets.dart';
 import 'package:dscvr/state/services.dart';
+import 'package:dscvr/theme/app_theme.dart';
+import 'package:dscvr/theme/tokens.dart';
 import 'package:dscvr/ui/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -14,13 +17,17 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  final _formKey = GlobalKey<FormState>();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
   final DSCVRAuth _auth = DSCVRAuth();
   bool _obscure = true;
   bool _loading = false;
+  bool _googleLoading = false;
+  int _step = 0; // 0 email, 1 password
+  bool _forward = true;
+  String? _emailError;
+  String? _passError;
 
   @override
   void dispose() {
@@ -29,22 +36,46 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  void _next() {
+    final email = _emailCtrl.text.trim();
+    if (email.isEmpty) {
+      setState(() => _emailError = 'Enter your email');
+      return;
+    }
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      setState(() => _emailError = 'That email doesn\'t look right');
+      return;
+    }
+    setState(() {
+      _emailError = null;
+      _passError = null;
+      _forward = true;
+      _step = 1;
+    });
+  }
+
+  void _back() => setState(() {
+        _forward = false;
+        _passError = null;
+        _step = 0;
+      });
+
   Future<void> _submit() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
-
-    setState(() => _loading = true);
-
+    if (_passCtrl.text.isEmpty) {
+      setState(() => _passError = 'Enter your password');
+      return;
+    }
+    setState(() {
+      _passError = null;
+      _loading = true;
+    });
     try {
-      await _auth.signInWithEmail(
-        email: _emailCtrl.text.trim(),
-        password: _passCtrl.text.trim(),
-      );
+      await _auth.signInWithEmail(email: _emailCtrl.text.trim(), password: _passCtrl.text.trim());
       // DSCVRAuth().userStream emits the signed-in user →
       // StreamBuilder in main.dart rebuilds → navigates to HomePage.
-      // No manual Navigator call needed here, same as signup.
     } on DSCVRAuthException catch (e) {
       if (!mounted) return;
-      Toasts.error(context, e.message);
+      setState(() => _passError = e.message);
     } catch (_) {
       if (!mounted) return;
       Toasts.error(context, 'Something went wrong');
@@ -54,7 +85,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _googleSignIn() async {
-    setState(() => _loading = true);
+    setState(() => _googleLoading = true);
     try {
        await _auth.signInWithGoogle();
       // Same pattern — auth state change handles navigation automatically.
@@ -65,7 +96,7 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       Toasts.error(context, 'Google sign-in failed');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() => _googleLoading = false);
     }
   }
 
@@ -96,56 +127,91 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AuthScaffold(
-      title: 'Welcome back',
-      subtitle: 'Sign in to pick up where you left off.',
-      form: Form(
-        key: _formKey,
-        child: AutofillGroup(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            AuthField(
-              controller: _emailCtrl,
-              hint: 'Email address',
-              keyboardType: TextInputType.emailAddress,
-              textInputAction: TextInputAction.next,
-              autofillHints: const [AutofillHints.email],
-              validator: (v) {
-                if (v == null || v.isEmpty) return 'Email is required';
-                if (!v.contains('@')) return 'Enter a valid email';
-                return null;
-              },
-            ),
-            const SizedBox(height: 12),
-            AuthField(
-              controller: _passCtrl,
-              hint: 'Password',
-              obscureText: _obscure,
-              textInputAction: TextInputAction.done,
-              autofillHints: const [AutofillHints.password],
-              onFieldSubmitted: (_) => _submit(),
-              suffixLabel: _obscure ? 'Show' : 'Hide',
-              onSuffixTap: () => setState(() => _obscure = !_obscure),
-              validator: (v) => (v == null || v.isEmpty) ? 'Password is required' : null,
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: AppButton.ghost(onPressed: _forgotPassword, child: const Text('Forgot password?')),
-            ),
-            const SizedBox(height: 8),
-            AuthButton(label: 'Sign in', loading: _loading, onTap: _submit),
-            const SizedBox(height: 18),
-            const OrDivider(),
-            const SizedBox(height: 18),
-            GoogleButton(loading: _loading, onTap: _googleSignIn),
-          ]),
+  Widget _emailStep(DscvrColors c) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text('Welcome back!', textAlign: TextAlign.center, style: AppTheme.sans(fontSize: 30, fontWeight: FontWeight.w600, color: c.ink, letterSpacing: -.6)),
+      const SizedBox(height: 8),
+      Text('Your library, your notes, your Pinda chats — all in one place.',
+          textAlign: TextAlign.center, style: AppTheme.sans(fontSize: 14, color: c.inkMuted, height: 1.5)),
+      const SizedBox(height: 28),
+      SoftOutlineButton(
+        label: 'Continue with Google',
+        leading: const GoogleLogo(),
+        loading: _googleLoading,
+        onTap: _googleSignIn,
+      ),
+      const SizedBox(height: 20),
+      const SoftDivider(label: 'or'),
+      const SizedBox(height: 20),
+      AutofillGroup(
+        child: SoftField(
+          controller: _emailCtrl,
+          hint: 'Enter your email',
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.email, AutofillHints.username],
+          autofocus: true,
+          error: _emailError,
+          onChanged: (_) {
+            if (_emailError != null) setState(() => _emailError = null);
+          },
+          onSubmitted: (_) => _next(),
         ),
       ),
-      footer: AuthSwitchLink(
-        prompt: "Don't have an account?",
-        action: 'Create one',
-        onTap: () => context.go('/signup'),
+      const SizedBox(height: 14),
+      SoftButton(label: 'Continue with email', onTap: _next),
+      const SizedBox(height: 24),
+      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Text("Don't have an account?", style: AppTheme.sans(fontSize: 13, color: c.inkMuted)),
+        const SizedBox(width: 4),
+        SoftTextLink(label: 'Sign up', strong: true, onTap: () => context.go('/signup')),
+      ]),
+    ]);
+  }
+
+  Widget _passwordStep(DscvrColors c) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Align(alignment: Alignment.centerLeft, child: SoftBack(onTap: _back)),
+      const SizedBox(height: 22),
+      Text('Enter your password', style: AppTheme.sans(fontSize: 28, fontWeight: FontWeight.w600, color: c.ink, letterSpacing: -.5)),
+      const SizedBox(height: 12),
+      Align(alignment: Alignment.centerLeft, child: SoftIdentity(email: _emailCtrl.text.trim(), onTap: _back)),
+      const SizedBox(height: 24),
+      AutofillGroup(
+        child: SoftField(
+          controller: _passCtrl,
+          hint: 'Your password',
+          obscure: _obscure,
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.password],
+          autofocus: true,
+          error: _passError,
+          onChanged: (_) {
+            if (_passError != null) setState(() => _passError = null);
+          },
+          onSubmitted: (_) => _submit(),
+          trailing: SoftEye(shown: !_obscure, onTap: () => setState(() => _obscure = !_obscure)),
+        ),
+      ),
+      const SizedBox(height: 10),
+      Align(alignment: Alignment.centerRight, child: SoftTextLink(label: 'Forgot password?', onTap: _forgotPassword)),
+      const SizedBox(height: 10),
+      SoftButton(label: 'Sign in', loading: _loading, onTap: _submit),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SoftAuthScaffold(
+      panelTitle: 'Welcome back to your library',
+      panelBody: 'Your papers, notes and Pinda chats are where you left them.',
+      child: SoftEntrance(
+        child: SoftStepSwitcher(
+          stepKey: _step,
+          forward: _forward,
+          child: _step == 0 ? _emailStep(c) : _passwordStep(c),
+        ),
       ),
     );
   }

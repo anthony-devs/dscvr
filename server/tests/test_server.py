@@ -1158,3 +1158,52 @@ def test_wikibooks_results_are_one_or_two_pages_per_book_and_skip_printable_vers
         out = learn.wikibooks("dbms", 10)
     assert [p["id"] for p in out] == ["wikibooks-1", "wikibooks-3"]
     assert out[0]["kind"] == "study guide" and out[0]["openAccess"] is True
+
+
+def test_billable_input_weights_cache_tokens():
+    u = mock.Mock(input_tokens=1000, cache_creation_input_tokens=40000, cache_read_input_tokens=0)
+    assert ai.billable_input(u) == 51000
+    u = mock.Mock(input_tokens=1000, cache_creation_input_tokens=0, cache_read_input_tokens=40000)
+    assert ai.billable_input(u) == 5000
+
+
+# ── Enterprise routes ────────────────────────────────────────────────
+
+def test_enterprise_routes_require_sign_in(client):
+    with mock.patch("security.verify_token", return_value=None):
+        for method, path in (("get", "/orgs/audit"), ("get", "/orgs/audit.csv"), ("get", "/orgs/usage"), ("get", "/orgs/usage.csv"),
+                             ("get", "/orgs/invoices/2026-10/pdf"), ("get", "/orgs/api-keys"), ("post", "/orgs/api-keys"),
+                             ("post", "/orgs/settings"), ("post", "/orgs/invite-email"), ("get", "/me/export")):
+            assert getattr(client, method)(path).status_code == 401, path
+
+
+def test_downloads_are_attachments(client):
+    import enterprise
+    with mock.patch.object(enterprise, "audit_csv", return_value="a,b\n"), \
+         mock.patch.object(enterprise, "usage_csv", return_value="x\n"), \
+         mock.patch.object(enterprise, "invoice_pdf", return_value=(b"%PDF-1.4 x", "DSCVR-202610-ABC")), \
+         mock.patch.object(enterprise, "export_json", return_value=b"{}"):
+        r = client.get("/orgs/audit.csv", headers=AUTH)
+        assert r.status_code == 200 and "attachment" in r.headers["Content-Disposition"] and r.mimetype == "text/csv"
+        assert r.headers["Cache-Control"] == "no-store"
+        r = client.get("/orgs/invoices/2026-10/pdf", headers=AUTH)
+        assert r.mimetype == "application/pdf" and "DSCVR-202610-ABC.pdf" in r.headers["Content-Disposition"]
+        assert client.get("/orgs/usage.csv?month=2026-10", headers=AUTH).status_code == 200
+        r = client.get("/me/export", headers=AUTH)
+        assert r.mimetype == "application/json" and "dscvr-data-" in r.headers["Content-Disposition"]
+
+
+def test_org_errors_become_json(client):
+    import enterprise
+    with mock.patch.object(enterprise, "audit_log", side_effect=orgs.OrgError("Only organisation admins can do that.", 403)):
+        r = client.get("/orgs/audit", headers=AUTH)
+    assert r.status_code == 403 and "admins" in r.get_json()["error"]
+
+
+def test_weekly_digest_run_needs_the_cron_secret(client, monkeypatch):
+    import enterprise
+    monkeypatch.setenv("CRON_SECRET", "s3cret")
+    assert client.post("/orgs/digest/run").status_code == 403
+    assert client.post("/orgs/digest/run", headers={"X-Cron-Secret": "wrong"}).status_code == 403
+    with mock.patch.object(enterprise, "run_weekly_digests", return_value={"slack": 0, "email": 0}):
+        assert client.post("/orgs/digest/run", headers={"X-Cron-Secret": "s3cret"}).status_code == 200

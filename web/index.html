@@ -67,6 +67,17 @@
     #update button { font: inherit; border: 0; border-radius: 9px; padding: 8px 12px; cursor: pointer; }
     #update .go { background: var(--bg); color: var(--ink); }
     #update .later { background: transparent; color: var(--bg); opacity: .7; }
+    #install { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+              z-index: 2147483646; display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 14px;
+              border-radius: 16px; background: var(--ink); color: var(--bg); width: 440px; max-width: calc(100vw - 32px);
+              font: 500 14px/1.35 Inter, system-ui, -apple-system, sans-serif; box-shadow: 0 10px 34px rgba(0, 0, 0, .24); }
+    #install img { width: 40px; height: 40px; border-radius: 10px; flex: none; }
+    #install .txt { flex: 1; min-width: 0; }
+    #install .txt b { display: block; font-weight: 650; }
+    #install .txt span { opacity: .75; font-size: 12.5px; }
+    #install button { font: inherit; border: 0; border-radius: 9px; padding: 8px 12px; cursor: pointer; }
+    #install .go { background: var(--bg); color: var(--ink); font-weight: 600; }
+    #install .later { background: transparent; color: var(--bg); opacity: .7; }
   </style>
 </head>
 <body>
@@ -147,6 +158,63 @@
       setInterval(check, 10 * 60 * 1000);
       document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
       window.addEventListener('online', check);
+    })();
+  </script>
+  <script>
+    // Install prompt: "Add to home screen". Chrome, Edge and Android hand us an install
+    // event; iOS Safari has none, so it gets the two taps spelled out. Shown once the app
+    // has been open a little while, never inside the installed app, never on the sign-in
+    // screens, and not again for two weeks after "Not now".
+    (function () {
+      var KEY = 'dscvr.install', deferred = null, shown = false;
+      function get() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+      function put(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
+      function standalone() {
+        return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+      }
+      var ua = navigator.userAgent || '';
+      var ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var iosSafari = ios && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
+      function snoozed() {
+        var v = get();
+        if (v === 'installed') return true;
+        var t = parseInt(v, 10);
+        return !isNaN(t) && Date.now() - t < 14 * 24 * 3600 * 1000;
+      }
+      function onAuthScreen() { return /^\/(login|signup|onboarding|splash)/.test(location.pathname); }
+      function close() { var b = document.getElementById('install'); if (b) b.remove(); }
+      function show() {
+        if (shown || standalone() || snoozed() || onAuthScreen() || document.hidden) return;
+        if (!deferred && !iosSafari) return;
+        shown = true;
+        var bar = document.createElement('div');
+        bar.id = 'install';
+        bar.setAttribute('role', 'dialog');
+        bar.setAttribute('aria-label', 'Install DSCVR');
+        var sub = deferred ? 'Opens in its own window and works offline for saved papers.'
+                           : 'Tap Share, then Add to Home Screen.';
+        bar.innerHTML = '<img src="icons/Icon-192.png?v=2" alt="">' +
+          '<div class="txt"><b>Install DSCVR</b><span>' + sub + '</span></div>' +
+          (deferred ? '<button class="go" type="button">Install</button>' : '') +
+          '<button class="later" type="button">' + (deferred ? 'Not now' : 'Got it') + '</button>';
+        var go = bar.querySelector('.go');
+        if (go) go.onclick = function () { window.dscvrInstall(); };
+        bar.querySelector('.later').onclick = function () { put(String(Date.now())); close(); };
+        document.body.appendChild(bar);
+      }
+      // Also callable from a Settings button later: window.dscvrInstall()
+      window.dscvrInstall = function () {
+        if (!deferred) return false;
+        var e = deferred; deferred = null; close();
+        e.prompt();
+        e.userChoice.then(function (c) { put(c && c.outcome === 'accepted' ? 'installed' : String(Date.now())); }).catch(function () {});
+        return true;
+      };
+      window.dscvrCanInstall = function () { return !standalone() && (!!deferred || iosSafari); };
+      window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferred = e; });
+      window.addEventListener('appinstalled', function () { put('installed'); close(); });
+      // Wait until the app is up and has been used for a bit.
+      window.addEventListener('flutter-first-frame', function () { setTimeout(show, 25000); });
     })();
   </script>
   <script src="flutter_bootstrap.js" async></script>

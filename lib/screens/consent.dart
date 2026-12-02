@@ -103,8 +103,13 @@ class _ConsentChecksState extends State<ConsentChecks> {
 class Consent {
   Consent._();
 
+  /// True while the terms check is running or its dialog is open. Tours wait for
+  /// it so they never draw on top of the dialog.
+  static final ValueNotifier<bool> pending = ValueNotifier<bool>(false);
+
   static Future<void> ensure(DscvrApi api, BuildContext? Function() context) async {
     if (Env.demo) return;
+    pending.value = true;
     try {
       // New email sign-ups send their answer a moment after the account exists.
       await Future<void>.delayed(const Duration(seconds: 3));
@@ -115,6 +120,8 @@ class Consent {
       await showDialog<void>(context: ctx, barrierDismissible: false, builder: (_) => _ConsentDialog(api: api));
     } catch (_) {
       // Try again next time the app opens.
+    } finally {
+      pending.value = false;
     }
   }
 }

@@ -39,7 +39,9 @@ class _StudyPanelState extends State<StudyPanel> {
   List<StudyKind> get _kinds {
     final p = context.services.session.user.profession;
     final health = widget.item.source == 'europepmc' || (p?.isHealth ?? false);
-    final law = _looksLikeCase || p == Profession.law;
+    // A law student reading an arXiv or PubMed paper wants flashcards first, not a case brief.
+    const papers = {'arxiv', 'europepmc', 'semantic_scholar', 'openalex', 'crossref', 'pubmed'};
+    final law = _looksLikeCase || widget.item.source == 'judgment' || (p == Profession.law && !papers.contains(widget.item.source));
     return [
       if (law) StudyKind.brief,
       if (health && !law) StudyKind.evidence,

@@ -1,4 +1,5 @@
 import 'package:dscvr/config/env.dart';
+import 'package:dscvr/screens/consent.dart';
 import 'package:dscvr/state/services.dart';
 import 'package:dscvr/theme/app_theme.dart';
 import 'package:dscvr/theme/tokens.dart';
@@ -160,6 +161,9 @@ class _TourGateState extends State<TourGate> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await Future<void>.delayed(const Duration(milliseconds: 900));
+      while (mounted && Consent.pending.value) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
       if (!mounted) return;
       final s = Services.of(context);
       if (!Env.demo && !s.settings.tourSeen && s.session.user.onboarded && ModalRoute.of(context)?.isCurrent == true) {

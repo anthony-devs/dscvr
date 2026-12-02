@@ -169,6 +169,10 @@ LIMITS = {
     "email_send":  {"per_min": 2, "per_hour": 6},
     "email_reset": {"per_min": 3, "per_hour": 10},
     "consent":     {"per_min": 10, "per_hour": 60},
+    "org_admin":   {"per_min": 20, "per_hour": 300},
+    "org_invite":  {"per_min": 3,  "per_hour": 20},
+    "export":      {"per_min": 2,  "per_hour": 5},
+    "api_key":     {"per_min": 60, "per_hour": 3000},
 }
 
 

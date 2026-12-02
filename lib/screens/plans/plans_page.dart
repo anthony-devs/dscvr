@@ -118,6 +118,19 @@ class _PlansPageState extends State<PlansPage> {
                 ),
             ]);
           }),
+          const SizedBox(height: 14),
+          // Paystack bills in naira on this account; say so before checkout, not at it.
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Ic.info, size: 15, color: c.inkMuted)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Payments are processed by Paystack in Nigerian naira (NGN), at about ₦1,350 per US\$1. '
+                'Your bank converts the amount and may add a small foreign-transaction fee.',
+                style: AppTheme.sans(fontSize: 13, color: c.inkMuted, height: 1.45),
+              ),
+            ),
+          ]),
           const SizedBox(height: 22),
           Container(
             padding: const EdgeInsets.all(18),

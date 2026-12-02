@@ -64,26 +64,33 @@ class DemoPindaService implements PindaService {
     bool voice = false,
   }) async* {
     final question = history.isEmpty ? '' : history.last.text;
-    final scope = switch (context.scope) {
-      PindaScope.material => 'this material, **${context.label}**',
-      PindaScope.topic => 'the topic **${context.label}**',
-      PindaScope.category => 'everything in **${context.label}**',
-      PindaScope.general => 'your whole library',
-    };
-    final text = '''
-This is a preview response. In the live app I read $scope before answering.
+    final q = question.toLowerCase();
+    final String text;
+    if (q.contains('sleep') || q.contains('memory') || q.contains('remember')) {
+      text = '''
+Short answer: in your library, deep sleep looks better for memory than REM sleep.
 
-**What you asked**
+**Sleep and Memory** (Fowler, Sullivan & Ekstrand, 1973) ran two experiments. People remembered less after a stretch of sleep heavy in REM, and more after a stretch heavy in stage 4 (deep) sleep.
 
-> ${question.length > 160 ? '${question.substring(0, 160)}...' : question}
+The authors' takeaway: for humans, REM sleep does not seem to help memory consolidation, and deep sleep may help it.
 
-**How I would approach it**
+Worth knowing: this is one study from 1973. Newer work on sleep and memory is worth adding before you lean on it.
 
-1. Pull the relevant passages and your margin notes.
-2. Answer directly, citing the material by title.
-3. Suggest one follow-up worth reading next.
+**Read next:** search Discover for "slow-wave sleep memory consolidation" to see what's changed since.''';
+    } else {
+      final scope = switch (context.scope) {
+        PindaScope.material => '**${context.label}**',
+        PindaScope.topic => 'the topic **${context.label}**',
+        PindaScope.category => 'everything in **${context.label}**',
+        PindaScope.general => 'your whole library',
+      };
+      text = '''
+This is the demo, so I can only answer a few sample questions here. Try asking how sleep affects memory.
 
-Set ANTHROPIC_API_KEY on the DSCVR server to get real answers.''';
+In your own library I read $scope before answering, and I name the material behind every point so you can check it.
+
+Create your free library to ask me anything about your own papers, textbooks and notes.''';
+    }
     for (final word in text.split(' ')) {
       await Future<void>.delayed(const Duration(milliseconds: 18));
       yield '$word ';
